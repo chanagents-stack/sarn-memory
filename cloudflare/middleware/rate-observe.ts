@@ -27,7 +27,7 @@ async function check(limiter: RateLimiter, key: string, scope: Scope, enforce: b
 }
 
 // Only trusted, bounded keys. Storage callers must already be authenticated.
-type Operation = "health" | "login" | "callback" | "mfa" | `${"agent" | "human"}:${"read" | "write"}`;
+type Operation = "key-lookup" | "health" | "login" | "callback" | "mfa" | `${"agent" | "human"}:${"read" | "write"}`;
 export async function overloaded(env: RateConfig, key: Operation): Promise<boolean> {
   if (env.BURST_MODE !== "enforce") return false;
   const limiter = key.endsWith(":write") || key === "mfa" ? env.WRITE_LIMITER : env.BURST_LIMITER;

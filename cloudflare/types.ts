@@ -29,6 +29,8 @@ export interface R2Bucket {
 }
 
 export interface Env extends RateConfig {
+  KEY_ADMIN_EMAILS?: string;
+  KEY_DB?: { prepare(sql: string): KeyStatement };
   ASSETS: Fetcher;
   WIKI_BUCKET?: R2Bucket;
   WIKI_PREFIX?: string;
@@ -61,6 +63,7 @@ export interface Env extends RateConfig {
 }
 
 export interface SessionPayload {
+  totp_at?: number;
   /** Actor id — the verified Google email address (lowercase). */
   sub: string;
   google_sub?: string;
@@ -85,10 +88,17 @@ export interface OAuthFlowPayload {
   exp: number;
 }
 
+interface KeyStatement {
+  bind(...values: (string | number | null)[]): KeyStatement;
+  first<T>(): Promise<T | null>;
+  all<T>(): Promise<{ results: T[] }>;
+  run(): Promise<{ meta: { changes: number } }>;
+}
+export type KeyScope = "read" | "edit" | "ingest";
 export type AuthRole = "agent" | "human" | "none";
 
 export type AuthResult =
-  | { ok: true; actor: string; role: "agent" | "human" }
+  | { ok: true; actor: string; role: "agent" | "human"; scope?: KeyScope }
   | {
       ok: false;
       status: number;

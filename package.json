@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "test:security": "npm run test:rate && node --test cloudflare/security.test.cjs",
+    "test:security": "npm run test:rate && node --test cloudflare/security.test.cjs cloudflare/keys.test.cjs",
     "test:rate": "tsc cloudflare/worker.ts --outDir .wrangler/rate-test --target es2022 --module commonjs --strict --skipLibCheck && node --test cloudflare/rate.test.cjs",
     "dev": "next dev",
     "build": "next build",
