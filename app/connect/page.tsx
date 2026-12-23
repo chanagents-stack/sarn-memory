@@ -44,9 +44,9 @@ export default function ConnectPage() {
                 <Link href="/connect/keys/" className="btn btnGhost">
                   <Icon name="key" size={16} /> จัดการ API Key
                 </Link>
-                <Link href="/wiki/" className="btn btnGhost">
+                <a href="/wiki/" className="btn btnGhost">
                   ลอง Wiki เดโม
-                </Link>
+                </a>
               </div>
             </div>
 
@@ -337,9 +337,9 @@ export default function ConnectPage() {
                 </p>
               </div>
               <div className={s.bottomActions}>
-                <Link href="/wiki/" className="btn btnPrimary">
+                <a href="/wiki/" className="btn btnPrimary">
                   เปิด Wiki เดโม <Icon name="arrowRight" size={15} />
-                </Link>
+                </a>
                 <a href="#auth" className="btn btnGhost">
                   ไปที่แบบฟอร์มเข้าสู่ระบบ <Icon name="arrowUpRight" size={14} />
                 </a>

@@ -1,9 +1,8 @@
-import Link from "next/link";
 import styles from "./Brand.module.css";
 
 export default function Brand({ inverted = false }: { inverted?: boolean }) {
   return (
-    <Link
+    <a
       href="/"
       className={`${styles.brand} ${inverted ? styles.inverted : ""}`}
       aria-label="SARN หน้าแรก"
@@ -22,6 +21,6 @@ export default function Brand({ inverted = false }: { inverted?: boolean }) {
       <span className={styles.word}>
         sarn <em className={styles.thai}>สาน</em>
       </span>
-    </Link>
+    </a>
   );
 }

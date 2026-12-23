@@ -1,4 +1,3 @@
-import Link from "next/link";
 import s from "@/app/home.module.css";
 
 export default function HeroDashboard() {
@@ -141,7 +140,7 @@ export default function HeroDashboard() {
 
             <div className={s.recentHead}>
               <strong>หน้าเพิ่งอัปเดต</strong>
-              <Link href="/wiki/">ดูทั้งหมด →</Link>
+              <a href="/wiki/">ดูทั้งหมด →</a>
             </div>
             <div className={s.recentRow}>
               <span className={s.fileIcon}>md</span>

@@ -47,7 +47,7 @@ export function FaqSection() {
                   </span>
                 </summary>
                 <p className={s.faqA}>
-                  หน้า <Link href="/wiki/">Wiki เดโม</Link> เก็บหน้าและการแก้ไขไว้ในหน่วยความจำของ
+                  หน้า <a href="/wiki/">Wiki เดโม</a> เก็บหน้าและการแก้ไขไว้ในหน่วยความจำของ
                   เบราว์เซอร์เท่านั้น ไม่มีการส่งไฟล์ไปยังเซิร์ฟเวอร์หรือ Cloudflare R2
                   เมื่อรีเฟรชหน้าจะกลับเป็นชุดข้อมูลตัวอย่างเริ่มต้น
                 </p>
@@ -133,9 +133,9 @@ export function CtaSection() {
                 หรือไปดูวิธี deploy Worker, R2 และ Google OAuth + TOTP 2FA ก่อนตัดสินใจ deploy
               </p>
               <div className={s.ctaActions}>
-                <Link href="/wiki/" className="btn btnAccent">
+                <a href="/wiki/" className="btn btnAccent">
                   เปิด Wiki เดโม <Icon name="arrowRight" size={16} />
-                </Link>
+                </a>
                 <Link href="/connect/" className="btn btnWhite">
                   ดูวิธีเชื่อมต่อ <Icon name="arrowUpRight" size={15} />
                 </Link>

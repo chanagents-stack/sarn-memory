@@ -1,7 +1,6 @@
 "use client";
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import Link from "next/link";
 import Icon from "../Icon";
 import a from "./AuthPanel.module.css";
 
@@ -300,10 +299,10 @@ export default function AuthPanel() {
           </span>
         </div>
         <div className={a.signedInActions}>
-          <Link href={nextHref} className={a.primaryLink}>
+          <a href={nextHref} className={a.primaryLink}>
             {nextLabel}
             <Icon name="arrowRight" size={15} />
-          </Link>
+          </a>
           <button
             type="button"
             className={a.secondaryBtn}

@@ -30,6 +30,7 @@ import { readBoundedJson, BodyTooLarge } from "./middleware/body";
 
 const MAX_WIKI_CONTENT_CHARS = 1_500_000;
 const MAX_RAW_CONTENT_CHARS = 4_000_000;
+const DEMO_PATH = /^\/wiki(?:\/|$)/;
 const PATH_SEGMENT_RE = /^[a-zA-Z0-9._-]+$/;
 
 function baseHeaders(extra: Record<string, string> = {}): Record<string, string> {
@@ -510,7 +511,19 @@ export default {
   async fetch(request: Request, env: Env, ctx: RateContext): Promise<Response> {
     const url = new URL(request.url);
     try {
+      if (DEMO_PATH.test(url.pathname) && !["GET", "HEAD"].includes(request.method)) {
+        return json({ error: "simulation_only" }, 405, { allow: "GET, HEAD" });
+      }
       if (url.pathname === "/api" || url.pathname.startsWith("/api/")) {
+        // Defense in depth for the simulator. Authentication below is mandatory
+        // independently of Referer, which may be omitted by a client.
+        const source = request.headers.get("Referer");
+        if (source && URL.canParse(source)) {
+          const from = new URL(source);
+          if (from.origin === url.origin && DEMO_PATH.test(from.pathname)) {
+            return json({ error: "simulation_only" }, 403);
+          }
+        }
         if (!["GET", "HEAD", "OPTIONS"].includes(request.method)) {
           const origin = request.headers.get("Origin");
           const browserCookie = /(?:^|;)\s*sarn_session=/.test(request.headers.get("Cookie") || "");

@@ -1,7 +1,6 @@
 "use client";
 
 import { useMemo, useRef, useState } from "react";
-import Link from "next/link";
 import Icon from "@/components/Icon";
 import MarkdownView from "./MarkdownView";
 import {
@@ -228,7 +227,7 @@ export default function WikiExplorer() {
   }
 
   function handleDeleteLocal() {
-    if (!active || active.section !== "local") return;
+    if (!active?.slug.startsWith("local/")) return;
     const slug = active.slug;
     setPages((previous) => previous.filter((page) => page.slug !== slug));
     setActiveSlug("index");
@@ -266,20 +265,26 @@ export default function WikiExplorer() {
       <div className={s.wrap}>
         <header className={s.intro}>
           <div>
-            <span className="eyebrow">Wiki เดโม</span>
-            <h1>คลังความจำที่ agent เขียนให้</h1>
+            <span className="eyebrow">SARN · Wiki Simulator</span>
+            <h1>ทดลองใช้ Wiki ด้วยข้อมูลจำลอง</h1>
             <p>
-              ลองอ่านหน้าแนวคิด แนวทาง และแหล่งข้อมูลของวิกิตัวอย่าง
-              แล้วเขียน memory ของคุณเองได้ทันที — ทุกอย่างทำงานในเบราว์เซอร์
-              และไม่ถูกส่งไปยัง Cloudflare R2
+              ลองสร้าง แก้ไข และเชื่อมโยงหน้าตัวอย่างได้ในแท็บนี้
+              การเปลี่ยนแปลงจะหายไปเมื่อรีเฟรช หน้านี้ไม่อ่านหรือเขียนไฟล์จริง แม้เข้าสู่ระบบแล้ว
             </p>
           </div>
           <div className={s.introMeta}>
             <span className="tag tagOk">
-              <i className="tagDot" /> ใช้งานได้ในเดโม
+              <i className="tagDot" /> โหมดจำลอง
             </span>
-            <span className="tag">ไม่บันทึกขึ้นเซิร์ฟเวอร์</span>
-            <span className="tag tagAccent">Google Auth + 2FA · รอ deploy</span>
+            <button type="button" className={s.toolButton} onClick={() => {
+              if ((logEntries.length || composerOpen) && !window.confirm("ล้างการเปลี่ยนแปลงในแท็บนี้และกลับไปใช้ข้อมูลตัวอย่าง?")) return;
+              setPages(initialPages);
+              setQuery("");
+              setLogEntries([]);
+              closeComposer();
+              selectPage("index");
+              showToast("คืนค่าข้อมูลตัวอย่างแล้ว");
+            }}><Icon name="refresh" size={14} /> เริ่มจำลองใหม่</button>
           </div>
         </header>
 
@@ -290,15 +295,15 @@ export default function WikiExplorer() {
                 <Icon name="layers" size={16} />
               </span>
               <div>
-                <strong>sarn-core</strong>
-                <small>เดโมสาธารณะ</small>
+                <strong>Wiki ตัวอย่าง</strong>
+                <small>ข้อมูลชั่วคราวในแท็บนี้</small>
               </div>
               <span className={s.wsBadge}>DEMO</span>
             </div>
 
             <button type="button" className={`btn btnAccent ${s.newButton}`} onClick={openCreate}>
               <Icon name="plus" size={15} />
-              เขียน memory ใหม่
+              สร้างหน้าจำลอง
             </button>
 
             <label className={s.searchBox}>
@@ -379,7 +384,7 @@ export default function WikiExplorer() {
                       <Icon name="edit" size={13} />
                       {draft.slug ? "กำลังแก้ไขหน้าเดิม" : "หน้าใหม่ในเดโม"}
                     </span>
-                    <h2>{draft.slug ? "แก้ไขหน้าในเดโม" : "เขียน memory ใหม่"}</h2>
+                    <h2>{draft.slug ? "แก้ไขหน้าจำลอง" : "สร้างหน้าจำลอง"}</h2>
                   </div>
                   <button
                     type="button"
@@ -456,7 +461,7 @@ export default function WikiExplorer() {
                     disabled={!draft.title.trim()}
                   >
                     <Icon name="save" size={14} />
-                    {draft.slug ? "บันทึกการแก้ไข" : "บันทึกหน้าใหม่"}
+                    {draft.slug ? "บันทึกในเดโม" : "เพิ่มหน้าในเดโม"}
                   </button>
                   <button type="button" className="btn btnGhost btnSm" onClick={closeComposer}>
                     ยกเลิก
@@ -467,7 +472,7 @@ export default function WikiExplorer() {
 
             <div className={s.readerTop}>
               <div className={s.crumbs}>
-                wiki <span>/</span> {active.slug}.md
+                demo <span>/</span> {active.slug}.md
               </div>
               <div className={s.toolbar}>
                 <button type="button" className={s.toolButton} onClick={handleCopy}>
@@ -478,7 +483,7 @@ export default function WikiExplorer() {
                   <Icon name="edit" size={14} />
                   แก้ไขหน้า
                 </button>
-                {active.section === "local" && (
+                {active.slug.startsWith("local/") && (
                   <button
                     type="button"
                     className={`${s.toolButton} ${s.toolDanger}`}
@@ -522,9 +527,9 @@ export default function WikiExplorer() {
               <span>
                 หน้า {activeIndex + 1} จาก {sorted.length} ในเดโม
               </span>
-              <Link href="/connect/" className={s.readerFootLink}>
-                ดูวิธีเชื่อม agent เข้ากับวิกินี้ <Icon name="arrowRight" size={13} />
-              </Link>
+              <a href="/connect/" className={s.readerFootLink}>
+                ดูคู่มือ Agent API <Icon name="arrowRight" size={13} />
+              </a>
             </div>
           </section>
 
@@ -682,17 +687,14 @@ export default function WikiExplorer() {
 
             <div className={s.loginCard}>
               <span className={s.loginIcon}>
-                <Icon name="google" size={17} />
+                <Icon name="shield" size={17} />
               </span>
               <div>
-                <strong>ยังไม่ได้เข้าสู่ระบบ</strong>
+                <strong>แยกจากข้อมูลจริง</strong>
                 <p>
-                  Worker รองรับ Google OAuth + TOTP 2FA แล้ว แต่ยังรอ deploy — เดโมนี้จึงเปิดให้ทุกคน
-                  อ่านและเขียนในเบราว์เซอร์โดยไม่บันทึกข้อมูลของคุณ
+                  ทุกคนเห็นเฉพาะข้อมูลตัวอย่างที่มาพร้อมหน้าเว็บ การแก้ไขไม่ส่งไปยัง Agent หรือ R2
+                  โปรดใช้ข้อมูลสมมติและอย่าวางรหัสผ่านหรือ API Key ในหน้านี้
                 </p>
-                <Link href="/connect/#auth" className={s.loginLink}>
-                  ไปหน้าเข้าสู่ระบบ <Icon name="arrowRight" size={12} />
-                </Link>
               </div>
             </div>
           </aside>

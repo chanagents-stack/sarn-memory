@@ -1,4 +1,3 @@
-import Link from "next/link";
 import Brand from "./Brand";
 import Icon from "./Icon";
 import styles from "./SiteFooter.module.css";
@@ -28,10 +27,10 @@ export default function SiteFooter() {
           <div className={styles.cols}>
             <div className={styles.col}>
               <h3>สำรวจ</h3>
-              <Link href="/">หน้าแรก</Link>
-              <Link href="/wiki/">Wiki เดโม</Link>
-              <Link href="/connect/">เชื่อมต่อ &amp; Cloudflare</Link>
-              <Link href="/login/">เข้าสู่ระบบด้วย Google</Link>
+              <a href="/">หน้าแรก</a>
+              <a href="/wiki/">Wiki เดโม</a>
+              <a href="/connect/">เชื่อมต่อ &amp; Cloudflare</a>
+              <a href="/login/">เข้าสู่ระบบด้วย Google</a>
             </div>
             <div className={styles.col}>
               <h3>แนวคิด</h3>
@@ -41,7 +40,7 @@ export default function SiteFooter() {
               <a href={pluginUrl} target="_blank" rel="noreferrer">
                 Karpathy LLM Wiki Plugin <Icon name="external" size={12} />
               </a>
-              <Link href="/#security">ความปลอดภัย &amp; สถานะ</Link>
+              <a href="/#security">ความปลอดภัย &amp; สถานะ</a>
             </div>
             <div className={styles.col}>
               <h3>สถานะ</h3>
