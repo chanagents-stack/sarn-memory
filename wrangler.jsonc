@@ -1,0 +1,19 @@
+{
+  "name": "sarn-memory",
+  "main": "cloudflare/worker.ts",
+  "compatibility_date": "2025-05-01",
+  "assets": {
+    "directory": "./out",
+    "binding": "ASSETS"
+  },
+  "r2_buckets": [
+    {
+      "binding": "WIKI_BUCKET",
+      "bucket_name": "sarn-memory-wiki"
+    }
+  ],
+  "vars": {
+    "WIKI_PREFIX": "wiki/",
+    "AUTH_MODE": "dual-auth"
+  }
+}
