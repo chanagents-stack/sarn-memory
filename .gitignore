@@ -8,3 +8,27 @@ out/
 .wrangler/
 *.tsbuildinfo
 .siteglade-output/
+
+# Local credentials, private keys and deployment backups
+.ssh/
+.aws/
+.wrangler.toml
+.npmrc
+.netrc
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.bak
+id_rsa
+id_ed25519
+github_deploy_sarn_memory
+*-api-key.txt
+*secret*.txt
+credentials*.json
+*secret*.json
+*.tfstate*
+*.sqlite*
+*.db
+.envrc

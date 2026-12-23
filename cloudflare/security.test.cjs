@@ -44,6 +44,30 @@ function fixture() {
   return { env, calls, send };
 }
 
+test("public requests cannot read or write production files", async () => {
+  const { send, calls } = fixture();
+  for (const [method, path] of [["GET", "/api/wiki/index"], ["GET", "/api/wiki/test.md"],
+    ["PUT", "/api/wiki/test.md"], ["POST", "/api/memory/ingest"], ["GET", "/api/agents/inbox"],
+    ["POST", "/api/agents/register"], ["POST", "/api/agents/send"]]) {
+    const data = method === "GET" ? undefined : JSON.stringify({ content: "demo", filename: "test.txt" });
+    assert.equal((await send(path, method, {}, data)).status, 401);
+  }
+  assert.deepEqual(calls, []);
+});
+
+test("simulator is static even for authenticated visitors", async () => {
+  const { env, send, calls } = fixture();
+  env.ASSETS = { fetch: async () => new Response("static") };
+  const token = await signToken({ sub: env.ALLOWED_EMAILS, exp: Date.now() + 60000, mfa_verified: true }, env.SESSION_SECRET);
+  const headers = { Cookie: "sarn_session=" + token, Origin: base, Referer: base + "/wiki/?demo" };
+  assert.equal(await (await send("/wiki/", "GET", headers)).text(), "static");
+  assert.equal((await send("/wiki/test.md", "PUT", headers, "demo")).status, 405);
+  assert.equal((await send("/api/wiki/index", "GET", headers)).status, 403);
+  assert.equal((await send("/api/wiki/test.md", "PUT", headers, '{"content":"demo"}')).status, 403);
+  assert.equal((await send("/api/memory/ingest", "POST", headers)).status, 403);
+  assert.deepEqual(calls, []);
+});
+
 test("wiki access follows agent inbox and profile ownership", async () => {
   const { send, calls } = fixture();
   for (const [method, path] of [["GET", "inbox/beta.md"], ["PUT", "inbox/beta.md"],

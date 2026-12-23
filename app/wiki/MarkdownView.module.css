@@ -109,14 +109,7 @@
 }
 
 .url {
-  color: var(--accent-deep);
-  text-decoration: underline;
-  text-underline-offset: 3px;
   overflow-wrap: anywhere;
-}
-
-.url:hover {
-  color: var(--ink);
 }
 
 .wikiLink {

@@ -54,10 +54,10 @@ export default function LoginPage() {
             </p>
 
             <div className={s.divider}>หรือ</div>
-            <Link href="/wiki/" className={s.guestLink}>
+            <a href="/wiki/" className={s.guestLink}>
               <span>อ่าน Wiki เดโมโดยไม่ต้องเข้าสู่ระบบ</span>
               <Icon name="arrowRight" size={16} />
-            </Link>
+            </a>
 
             <p className={s.privacy}>
               เมื่อเปิดใช้จริง ระบบจะขอเฉพาะข้อมูลพื้นฐานจาก Google (อีเมลและชื่อที่แสดง)

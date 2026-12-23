@@ -1,7 +1,6 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import Link from "next/link";
 import { usePathname } from "next/navigation";
 import Brand from "./Brand";
 import Icon from "./Icon";
@@ -44,9 +43,9 @@ export default function SiteHeader() {
             ·
           </span>
           <span className={styles.announceMuted}>กำหนดสิทธิ์และอายุคีย์แยกราย Agent</span>
-          <Link href="/connect/keys/" className={styles.announceLink}>
+          <a href="/connect/keys/" className={styles.announceLink}>
             จัดการคีย์ <Icon name="arrowRight" size={11} />
-          </Link>
+          </a>
         </div>
       </div>
 
@@ -55,29 +54,29 @@ export default function SiteHeader() {
           <Brand />
           <div className={styles.links}>
             {navLinks.map((link) => (
-              <Link
+              <a
                 key={link.href}
                 href={link.href}
                 className={`${styles.link} ${activeFor(link.href, current) ? styles.active : ""}`}
               >
                 {link.label}
-              </Link>
+              </a>
             ))}
           </div>
 
           <div className={styles.actions}>
-            <Link
+            <a
               href="/connect/#auth"
               className={`${styles.login} ${current === "/login" ? styles.loginActive : ""}`}
             >
               เข้าสู่ระบบ
-            </Link>
-            <Link href="/wiki/" className={`btn btnPrimary btnSm ${styles.cta}`}>
+            </a>
+            <a href="/wiki/" className={`btn btnPrimary btnSm ${styles.cta}`}>
               เปิด Wiki
               <span className="btnArrow">
                 <Icon name="arrowRight" size={13} />
               </span>
-            </Link>
+            </a>
             <button
               type="button"
               className={styles.burger}
@@ -95,7 +94,7 @@ export default function SiteHeader() {
           <div id="mobile-menu" className={styles.mobilePanel}>
             <div className={styles.panelLinks}>
               {navLinks.map((link) => (
-                <Link
+                <a
                   key={link.href}
                   href={link.href}
                   className={`${styles.panelLink} ${activeFor(link.href, current) ? styles.panelActive : ""}`}
@@ -103,22 +102,22 @@ export default function SiteHeader() {
                 >
                   {link.label}
                   <Icon name="arrowUpRight" size={15} />
-                </Link>
+                </a>
               ))}
-              <Link
+              <a
                 href="/connect/#auth"
                 className={styles.panelLink}
                 onClick={() => setOpen(false)}
               >
                 เข้าสู่ระบบด้วย Google
                 <Icon name="user" size={16} />
-              </Link>
+              </a>
             </div>
             <div className={styles.panelFoot}>
-              <Link href="/wiki/" className="btn btnPrimary" onClick={() => setOpen(false)}>
+              <a href="/wiki/" className="btn btnPrimary" onClick={() => setOpen(false)}>
                 เปิด Wiki เดโม
                 <Icon name="arrowRight" size={15} />
-              </Link>
+              </a>
               <p>การจัดการคีย์ต้องยืนยันตัวตนผู้ดูแลผ่าน Google และ TOTP</p>
             </div>
           </div>

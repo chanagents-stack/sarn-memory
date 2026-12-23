@@ -81,12 +81,12 @@ export default function HomePage() {
           </p>
 
           <div className={s.actions}>
-            <Link href="/wiki/" className="btn btnPrimary">
+            <a href="/wiki/" className="btn btnPrimary">
               เปิด Wiki เดโม
               <span className="btnArrow">
                 <Icon name="arrowRight" size={14} />
               </span>
-            </Link>
+            </a>
             <Link href="/connect/" className="btn btnGhost">
               ดูวิธีเชื่อม agent
             </Link>

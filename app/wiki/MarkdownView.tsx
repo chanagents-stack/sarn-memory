@@ -48,9 +48,9 @@ function renderInline(text: string, onWikiLink?: (target: string) => void): Reac
 
     if (/^https?:\/\//.test(token)) {
       return (
-        <a key={`${token}-${index}`} href={token} target="_blank" rel="noreferrer" className={styles.url}>
+        <span key={`${token}-${index}`} className={styles.url}>
           {token}
-        </a>
+        </span>
       );
     }
 
