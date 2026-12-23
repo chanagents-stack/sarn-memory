@@ -107,16 +107,15 @@ export default function BentoSection() {
               <span className={s.iconBox}>
                 <Icon name="cloud" size={21} />
               </span>
-              <div className={s.kicker}>Cloudflare-native</div>
-              <h3 className={s.title}>เก็บไฟล์ใน R2 ขับเคลื่อนด้วย Worker</h3>
+              <div className={s.kicker}>สิทธิ์การเข้าถึง</div>
+              <h3 className={s.title}>แบ่งหน้าที่ให้ Agent แต่ละตัว</h3>
               <p className={s.text}>
-                ไฟล์ Markdown อยู่ในบัคเก็ต R2 ส่วน Worker ทำหน้าที่เป็นประตูเดียวสำหรับ
-                อ่าน เขียน และตรวจสิทธิ์ก่อนแตะข้อมูล
+                ทีมกำหนดสิทธิ์ให้เหมาะกับงาน ตั้งแต่ค้นคว้าไปจนถึงปรับปรุงคลังความรู้
               </p>
               <div className={s.storeRow}>
-                <span className={s.storeChip}>wiki/index.md</span>
-                <span className={s.storeChip}>concepts/*.md</span>
-                <span className={s.storeChip}>log.md</span>
+                <span className={s.storeChip}>อ่าน</span>
+                <span className={s.storeChip}>แก้ไข</span>
+                <span className={s.storeChip}>นำเข้า</span>
               </div>
             </article>
           </Reveal>
@@ -129,12 +128,10 @@ export default function BentoSection() {
               <div className={s.kicker}>Obsidian-native</div>
               <h3 className={s.title}>Obsidian เป็นหน้าต่างของคุณ</h3>
               <p className={s.text}>
-                เปิดโฟลเดอร์ <span className="codeInline">wiki/</span> เป็น vault
-                แล้วติดตามการเปลี่ยนแปลงผ่านกราฟและ backlink
-                ขณะที่ agent ทำงานอยู่เบื้องหลัง
+                ลิงก์ระหว่างโน้ต Markdown ช่วยให้เห็นว่าแต่ละแนวคิดเกี่ยวข้องกันอย่างไรในกราฟของ Obsidian
               </p>
               <Link href="/connect/#obsidian" className={s.cardLink}>
-                ดูวิธีต่อกับ Karpathy LLM Wiki Plugin <Icon name="arrowRight" size={14} />
+                ดูภาพรวมการทำงาน <Icon name="arrowRight" size={14} />
               </Link>
             </article>
           </Reveal>

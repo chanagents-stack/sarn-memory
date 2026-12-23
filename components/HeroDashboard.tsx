@@ -19,7 +19,7 @@ export default function HeroDashboard() {
           </div>
           <div className={s.chromeRight}>
             <i />
-            sync กับ R2 แล้ว
+            ข้อมูลตัวอย่าง
           </div>
         </div>
 
@@ -199,7 +199,7 @@ export default function HeroDashboard() {
                 <p className={s.writeText}>
                   เขียน <u>concepts/memory-layers.md</u> และเชื่อม 3 หน้า
                 </p>
-                <span className={s.writeTime}>12 วินาทีที่แล้ว · ผ่าน Worker</span>
+                <span className={s.writeTime}>ตัวอย่างการแก้ไข</span>
               </div>
             </div>
             <div className={s.writeCard}>

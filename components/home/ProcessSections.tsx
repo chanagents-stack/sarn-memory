@@ -45,41 +45,32 @@ export function HowSection() {
                 <div>
                   <h3 className={s.stepTitle}>คนและ agent ตัวอื่นอ่านต่อ</h3>
                   <p className={s.stepText}>
-                    เปิดดูบนเว็บหรือใน Obsidian พร้อมกราฟความเชื่อมโยงและประวัติการแก้ไข
+                    ทีมอ่านข้อสรุปและย้อนดูหลักฐานที่เชื่อมโยงไว้ได้
                     ความรู้จึงสะสมได้จริงข้ามเซสชัน
                   </p>
                 </div>
               </div>
             </div>
 
-            <div className={s.terminal} aria-label="ตัวอย่างลำดับคำสั่งอ่านและเขียน memory">
+            <div className={s.terminal} aria-label="ตัวอย่างการส่งต่องาน">
               <div className={s.terminalBar}>
                 <div className={s.terminalDots} aria-hidden="true">
                   <i />
                   <i />
                   <i />
                 </div>
-                <span className={s.terminalName}>research-01 — sarn-cli</span>
+                <span className={s.terminalName}>ตัวอย่างบันทึกการทำงาน</span>
               </div>
               <div className={s.terminalBody}>
-                <span className={s.termLine}>
-                  <span className={s.termPrompt}>$</span>
-                  <span className={s.termCmd}>sarn read index.md --for research-01</span>
-                </span>
-                <span className={`${s.termLine} ${s.termOut}`}>→ 42 pages · 128 sources · 316 links</span>
-                <span className={`${s.termLine} ${s.termOut}`}>→ picked: concepts/memory-layers.md</span>
+                <span className={s.termLine}>อ่านบันทึกจากการประชุมทีม</span>
+                <span className={`${s.termLine} ${s.termOut}`}>→ พบคำถามที่ยังไม่มีคำตอบ 3 ข้อ</span>
                 <span className={s.termGap} />
-                <span className={s.termLine}>
-                  <span className={s.termPrompt}>$</span>
-                  <span className={s.termCmd}>sarn write concepts/memory-layers.md \</span>
-                </span>
-                <span className={`${s.termLine} ${s.termCmd}`}>    --from raw/notes.md --link sarn-core</span>
-                <span className={`${s.termLine} ${s.termOk}`}>+ updated 1 page · linked 3 pages</span>
-                <span className={`${s.termLine} ${s.termOk}`}>+ appended log entry #128</span>
-                <span className={`${s.termLine} ${s.termOk}`}>✓ ready to sync r2://sarn-memory-wiki/wiki</span>
+                <span className={s.termLine}>เทียบกับผลการทดลองล่าสุด</span>
+                <span className={`${s.termLine} ${s.termOk}`}>✓ สรุปคำตอบได้ 2 ข้อ พร้อมที่มา</span>
+                <span className={`${s.termLine} ${s.termOk}`}>✓ ส่งต่ออีก 1 ข้อให้ทีมวิจัย</span>
               </div>
               <div className={s.terminalNote}>
-                ตัวอย่างเอาต์พุตสำหรับอธิบายลำดับการทำงาน — CLI และ API ยังไม่เปิดใช้งานจริงในเดโมนี้
+                ตัวอย่างสมมติของการส่งต่องานระหว่าง Agent
               </div>
             </div>
           </div>
@@ -128,7 +119,7 @@ export function InsideSection() {
                   </span>
                   <span className={s.checkBody}>
                     <strong>ประวัติการเปลี่ยนแปลงที่ตรวจสอบได้</strong>
-                    <span>ทุกการเขียนถูกบันทึกพร้อมชื่อ agent เวลา และแหล่งข้อมูลต้นทาง</span>
+                    <span>บันทึกการแก้ไขช่วยให้ทีมตรวจสอบว่าใครเปลี่ยนหน้าไหนและเมื่อไร</span>
                   </span>
                 </li>
                 <li className={s.checkItem}>

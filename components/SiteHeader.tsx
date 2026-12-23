@@ -9,7 +9,7 @@ import styles from "./SiteHeader.module.css";
 const navLinks = [
   { href: "/", label: "หน้าแรก" },
   { href: "/wiki/", label: "Wiki เดโม" },
-  { href: "/connect/", label: "เชื่อมต่อ" },
+  { href: "/connect/", label: "แนวคิดการทำงาน" },
   { href: "/#security", label: "ความปลอดภัย" },
 ];
 

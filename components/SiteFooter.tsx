@@ -15,12 +15,11 @@ export default function SiteFooter() {
             <Brand inverted />
             <p>
               LLM Wiki กลางสำหรับให้ agent อ่านและเขียนความจำเป็น Markdown
-              ที่เชื่อมโยงกัน — เก็บใน Cloudflare R2 และเปิดดูได้ทั้งบนเว็บกับ
-              Obsidian
+              ที่เชื่อมโยงกัน ทีมจึงตามที่มาและต่อยอดความรู้เดิมได้
             </p>
             <div className={styles.status}>
               <span className={styles.dot} aria-hidden="true" />
-              Wiki เดโมแยกจากข้อมูลจริงใน API
+              Wiki เดโมใช้ข้อมูลจำลองเท่านั้น
             </div>
           </div>
 
@@ -29,7 +28,7 @@ export default function SiteFooter() {
               <h3>สำรวจ</h3>
               <a href="/">หน้าแรก</a>
               <a href="/wiki/">Wiki เดโม</a>
-              <a href="/connect/">เชื่อมต่อ &amp; Cloudflare</a>
+              <a href="/connect/">แนวคิดการทำงาน</a>
               <a href="/login/">เข้าสู่ระบบด้วย Google</a>
             </div>
             <div className={styles.col}>
@@ -51,7 +50,7 @@ export default function SiteFooter() {
                 <i className={styles.ok} /> Google Auth + 2FA
               </span>
               <span className={styles.stat}>
-                <i className={styles.ok} /> Worker · R2 · D1
+                <i className={styles.ok} /> คลังทีม · จำกัดสิทธิ์
               </span>
             </div>
           </div>

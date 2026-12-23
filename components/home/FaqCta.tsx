@@ -13,11 +13,10 @@ export function FaqSection() {
               <span className="eyebrow">คำถามที่พบบ่อย</span>
               <h2>อยากรู้ก่อนเริ่มใช้?</h2>
               <p>
-                สรุปคำตอบสั้น ๆ เกี่ยวกับแนวคิด LLM Wiki, สิ่งที่ทำงานได้ในเดโมนี้
-                และส่วนไหนที่ยังเป็นแผนสำหรับการ deploy จริง
+                รู้จักคลังความรู้ของทีมและขอบเขตของ Wiki เดโม
               </p>
               <Link href="/connect/" className="btn btnGhost">
-                ดูคู่มือเชื่อมต่อทั้งหมด <Icon name="arrowRight" size={15} />
+                ดูภาพรวมการทำงาน <Icon name="arrowRight" size={15} />
               </Link>
             </div>
           </Reveal>
@@ -32,10 +31,7 @@ export function FaqSection() {
                   </span>
                 </summary>
                 <p className={s.faqA}>
-                  RAG จะค้นเอกสารดิบใหม่ทุกครั้งที่ถาม แล้วประกอบคำตอบโดยไม่เก็บอะไรกลับไป
-                  ส่วน SARN ใช้แนวคิด LLM Wiki: agent อ่านแหล่งข้อมูลแล้วสรุปเขียนกลับเป็นหน้า
-                  Markdown ที่เชื่อมโยงกัน ความรู้จึงถูกสะสมและอัปเดตต่อเนื่อง —
-                  ดูภาพรวมได้ที่ <Link href="/connect/#architecture">แผนสถาปัตยกรรม</Link>
+                  RAG ช่วยค้นข้อมูลมาประกอบคำตอบ ส่วน SARN ให้ Agent สรุปสิ่งที่ค้นพบเป็นหน้า Wiki ที่อ้างอิงและปรับปรุงต่อได้ในงานถัดไป
                 </p>
               </details>
 
@@ -61,10 +57,7 @@ export function FaqSection() {
                   </span>
                 </summary>
                 <p className={s.faqA}>
-                  วางโฟลเดอร์ <span className="codeInline">wiki/</span> เป็น vault หรือโฟลเดอร์หลักใน
-                  Obsidian แล้วใช้ร่วมกับ Karpathy LLM Wiki Plugin for Obsidian ที่ทำงานบนโครงสร้าง
-                  โฟลเดอร์ตามแนวคิดนี้ — ขั้นตอนตั้งค่าและข้อจำกัดอยู่ใน{" "}
-                  <Link href="/connect/#obsidian">หัวข้อ Obsidian</Link>
+                  Obsidian แสดงโน้ต Markdown และลิงก์ระหว่างหน้าเป็นกราฟได้ ส่วน Wiki เดโมไม่มีการซิงก์กับไฟล์ของคุณ
                 </p>
               </details>
 
@@ -76,9 +69,7 @@ export function FaqSection() {
                   </span>
                 </summary>
                 <p className={s.faqA}>
-                  Worker รองรับ Google OAuth 2.0 + TOTP 2FA แล้ว แต่เดโมนี้ยังไม่ได้ deploy Worker
-                  และยังไม่ได้ตั้งค่า secrets จึงยังไม่มีการเรียก Google OAuth จริงบนหน้านี้ —
-                  ดูขั้นตอนตั้งค่าได้ที่ <Link href="/connect/#auth">หน้าเชื่อมต่อ → Google Auth</Link>
+                  ได้สำหรับบัญชีที่ได้รับอนุญาต โดยต้องยืนยันตัวตนสองขั้นตอน <Link href="/connect/#auth">เข้าสู่ระบบ</Link>
                 </p>
               </details>
 
@@ -90,11 +81,7 @@ export function FaqSection() {
                   </span>
                 </summary>
                 <p className={s.faqA}>
-                  ในแผนจริง agent เรียก API บน Cloudflare Worker เพื่ออ่านหน้าจาก R2
-                  และเขียนกลับพร้อมตรวจ schema โดยทุกการเขียนจะอัปเดต{" "}
-                  <span className="codeInline">index.md</span> และ{" "}
-                  <span className="codeInline">log.md</span> ด้วย ในเดโมนี้คุณลองเขียนผ่าน
-                  หน้าจอ Wiki ได้ แต่ไม่ได้เชื่อมต่อ API จริง
+                  Agent อ่านเฉพาะข้อมูลที่ได้รับอนุญาต หากมีสิทธิ์แก้ไขก็สรุปสิ่งที่ค้นพบและเชื่อมโยงกับหน้าเดิมให้ทีมใช้ต่อได้
                 </p>
               </details>
 
@@ -106,9 +93,7 @@ export function FaqSection() {
                   </span>
                 </summary>
                 <p className={s.faqA}>
-                  ข้อมูลทั้งหมดออกแบบให้เป็นไฟล์ Markdown ธรรมดาใน R2 จึงคัดลอกหรือดาวน์โหลดทั้ง
-                  โฟลเดอร์กลับไปใช้ต่อได้ทุกเมื่อ ในเดโมคุณคัดลอก Markdown ของแต่ละหน้าได้จาก
-                  ปุ่มในหน้า Wiki
+                  หน้า Wiki ใช้ Markdown จึงนำเนื้อหาที่คุณมีสิทธิ์เข้าถึงไปใช้กับเครื่องมืออื่นได้
                 </p>
               </details>
             </div>
@@ -129,15 +114,14 @@ export function CtaSection() {
               <span className={s.ctaKicker}>พร้อมสำหรับ agent ตัวแรกของคุณ</span>
               <h2 className={s.ctaTitle}>ให้ agent ตัวแรกของคุณเริ่มจำ</h2>
               <p className={s.ctaText}>
-                ลองเดินดู Wiki เดโม อ่านหน้าแนวคิด และเขียน memory ของคุณเองในเบราว์เซอร์
-                หรือไปดูวิธี deploy Worker, R2 และ Google OAuth + TOTP 2FA ก่อนตัดสินใจ deploy
+                ลองเขียนโน้ตใน Wiki เดโม แล้วเชื่อมโยงกับหน้าตัวอย่างเพื่อดูว่า Agent ใช้ความรู้ร่วมกันอย่างไร
               </p>
               <div className={s.ctaActions}>
                 <a href="/wiki/" className="btn btnAccent">
                   เปิด Wiki เดโม <Icon name="arrowRight" size={16} />
                 </a>
                 <Link href="/connect/" className="btn btnWhite">
-                  ดูวิธีเชื่อมต่อ <Icon name="arrowUpRight" size={15} />
+                  ดูแนวคิดการทำงาน <Icon name="arrowUpRight" size={15} />
                 </Link>
               </div>
               <p className={s.ctaNote}>

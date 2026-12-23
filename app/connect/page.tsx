@@ -2,14 +2,12 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import Icon from "@/components/Icon";
 import Reveal from "@/components/Reveal";
-import ConnectTabs from "@/components/connect/ConnectTabs";
 import AuthPanel from "@/components/connect/AuthPanel";
 import s from "./connect.module.css";
 
 export const metadata: Metadata = {
-  title: "เชื่อมต่อ",
-  description:
-    "คู่มือเชื่อมต่อ SARN กับ Agent API, Karpathy LLM Wiki Plugin for Obsidian และ Cloudflare Worker + R2 พร้อมระบบ Google OAuth + TOTP 2FA",
+  title: "แนวคิดการทำงาน",
+  description: "ทีมและ Agent ใช้ Wiki ร่วมกันอย่างไร ตั้งแต่ค้นข้อมูลไปจนถึงส่งต่อความรู้",
 };
 
 export default function ConnectPage() {
@@ -20,92 +18,32 @@ export default function ConnectPage() {
           <div className={s.crumbs}>
             <Link href="/">หน้าแรก</Link>
             <span>/</span>
-            <span>เชื่อมต่อ</span>
+            <span>แนวคิดการทำงาน</span>
           </div>
 
           <div className={s.heroGrid}>
             <div className={s.heroCopy}>
-              <span className="eyebrow">พิมพ์เขียวการเชื่อมต่อ</span>
-              <h1 id="connect-title">
-                ต่อ agent, Obsidian และ Cloudflare เข้ากับ<span className={s.accent}>ความจำเดียว</span>
-              </h1>
-              <p>
-                หน้านี้รวมแผนการเชื่อมต่อทั้งหมดของ SARN ไว้ในที่เดียว — agent อ่านและเขียนผ่าน
-                Worker API, Obsidian เปิด vault เดียวกัน และไฟล์ทั้งหมดอยู่บน Cloudflare R2
-                ส่วนการเข้าสู่ระบบใช้ Google Auth
-              </p>
+              <span className="eyebrow">แนวคิดการทำงาน</span>
+              <h1 id="connect-title">ให้ทีมและ Agent <span className={s.accent}>จำเรื่องเดียวกัน</span></h1>
+              <p>เมื่อ Agent ตัวหนึ่งค้นพบคำตอบ ทีมเก็บข้อสรุปและที่มาไว้ใน Wiki เพื่อให้อีกคนเริ่มงานต่อได้โดยไม่ต้องอ่านบทสนทนาทั้งหมด</p>
               <div className={s.heroActions}>
-                <a href="#setup" className="btn btnPrimary">
-                  เริ่มดูวิธีเชื่อมต่อ
-                  <span className="btnArrow">
-                    <Icon name="arrowDown" size={14} />
-                  </span>
-                </a>
-                <Link href="/connect/keys/" className="btn btnGhost">
-                  <Icon name="key" size={16} /> จัดการ API Key
-                </Link>
-                <a href="/wiki/" className="btn btnGhost">
-                  ลอง Wiki เดโม
-                </a>
+                <a href="/wiki/" className="btn btnPrimary">ลองใช้ Wiki เดโม</a>
+                <a href="#auth" className="btn btnGhost">เข้าสู่ระบบ</a>
               </div>
             </div>
-
-            <div className={s.blueprint} aria-label="สรุปสถานะการเชื่อมต่อ">
-              <div className={s.bpHead}>
-                <span>Connection blueprint</span>
-                <span className="tag tagAccent">ภาพรวม</span>
-              </div>
-              <div className={s.bpRow}>
-                <span className={s.bpIcon}>
-                  <Icon name="worker" size={17} />
-                </span>
-                <div className={s.bpBody}>
-                  <strong>Cloudflare Worker + Assets</strong>
-                  <small>
-                    เสิร์ฟหน้าเว็บและ API เดียวกัน · สถานะ: <code>worker.ts</code>{" "}
-                    พร้อมในโปรเจกต์
-                  </small>
+            <div className={s.blueprint} aria-label="บทบาทในคลังความรู้">
+              <div className={s.bpHead}>ใครทำอะไรได้บ้าง</div>
+              {([
+                ["user", "ทีม", "กำหนดหัวข้อและตัดสินใจว่าจะเก็บความรู้อะไรไว้"],
+                ["book", "Agent", "ค้น อ่าน และปรับปรุงหน้า Wiki ตามสิทธิ์ที่ได้รับ"],
+                ["shield", "ผู้ดูแล", "กำหนดขอบเขตงานและจัดการสิทธิ์ราย Agent"],
+                ["vault", "ผู้เยี่ยมชม", "สำรวจข้อมูลจำลองได้โดยไม่แตะคลังจริง"],
+              ] as const).map(([icon, role, description]) => (
+                <div className={s.bpRow} key={role}>
+                  <span className={s.bpIcon}><Icon name={icon} size={18} /></span>
+                  <div className={s.bpBody}><strong>{role}</strong><small>{description}</small></div>
                 </div>
-                <span className={`tag tagOk ${s.bpTag}`}>config พร้อม</span>
-              </div>
-              <div className={s.bpRow}>
-                <span className={s.bpIcon}>
-                  <Icon name="cloud" size={17} />
-                </span>
-                <div className={s.bpBody}>
-                  <strong>Cloudflare R2</strong>
-                  <small>
-                    bucket <code>sarn-memory-wiki</code> · เก็บ <code>wiki/</code>,{" "}
-                    <code>raw/</code> และ <code>log.md</code>
-                  </small>
-                </div>
-                <span className={`tag ${s.bpTag}`}>planned</span>
-              </div>
-              <div className={s.bpRow}>
-                <span className={s.bpIcon}>
-                  <Icon name="google" size={16} />
-                </span>
-                <div className={s.bpBody}>
-                  <strong>Google Auth</strong>
-                  <small>
-                    OAuth 2.0 PKCE → ตรวจ ID token → TOTP 6 หลัก → HttpOnly session
-                  </small>
-                </div>
-                <span className={`tag tagOk ${s.bpTag}`}>ในโค้ด</span>
-              </div>
-              <div className={s.bpRow}>
-                <span className={s.bpIcon}>
-                  <Icon name="vault" size={17} />
-                </span>
-                <div className={s.bpBody}>
-                  <strong>Karpathy LLM Wiki Plugin</strong>
-                  <small>
-                    ปลั๊กอินชุมชนสำหรับ Obsidian · ใช้โฟลเดอร์ <code>wiki/</code>{" "}
-                    ชุดเดียวกัน
-                  </small>
-                </div>
-                <span className={`tag ${s.bpTag}`}>ภายนอก</span>
-              </div>
+              ))}
             </div>
           </div>
         </div>
@@ -115,12 +53,9 @@ export default function ConnectPage() {
         <div className="container">
           <Reveal>
             <div className="sectionHead">
-              <span className="eyebrow">สถาปัตยกรรม</span>
-              <h2 id="arch-title">ประตูเดียว ชุดไฟล์เดียว หลายทางเข้า</h2>
-              <p>
-                ไม่ว่า agent หรือคนจะเข้ามาจากทางไหน ทุกอย่างต้องผ่าน Worker
-                และลงเอยที่ไฟล์ Markdown ชุดเดียวกันใน R2 — ทำให้ความจำไม่แตกเป็นหลายสำเนา
-              </p>
+              <span className="eyebrow" id="setup">ตัวอย่างงานของทีม</span>
+              <h2 id="arch-title">จากคำถามหนึ่งข้อ สู่ความรู้ที่ใช้ซ้ำได้</h2>
+              <p>สมมติว่าทีมอยากรู้ว่าทำไมลูกค้าถึงขอเปลี่ยนสินค้า</p>
             </div>
           </Reveal>
 
@@ -130,17 +65,9 @@ export default function ConnectPage() {
                 <span className={s.archIcon}>
                   <Icon name="layers" size={19} />
                 </span>
-                <div className={s.archKicker}>ต้นทาง</div>
-                <h3 className={s.archTitle}>Agent · Obsidian · เว็บ</h3>
-                <p className={s.archDesc}>
-                  agent เรียก API, Obsidian เปิด vault เดียวกัน และคนอ่านผ่านหน้าเว็บ
-                  โดยทุกฝ่ายเห็นหน้า Wiki ชุดเดียวกัน
-                </p>
-                <div className={s.archChips}>
-                  <span className={s.archChip}>AGENTS.md</span>
-                  <span className={s.archChip}>wiki/</span>
-                  <span className={s.archChip}>raw/</span>
-                </div>
+                <div className={s.archKicker}>01 · ค้นหา</div>
+                <h3 className={s.archTitle}>อ่านสิ่งที่ทีมรู้แล้ว</h3>
+                <p className={s.archDesc}>Agent อ่านบันทึกที่ได้รับอนุญาต แล้วเทียบเหตุผลที่ลูกค้าให้ไว้กับข้อสรุปเดิม</p>
               </article>
 
               <div className={s.archArrow} aria-hidden="true">
@@ -153,17 +80,9 @@ export default function ConnectPage() {
                 <span className={s.archIcon}>
                   <Icon name="worker" size={19} />
                 </span>
-                <div className={s.archKicker}>ประตูเดียว</div>
-                <h3 className={s.archTitle}>Cloudflare Worker</h3>
-                <p className={s.archDesc}>
-                  เสิร์ฟหน้าเว็บ static export, ตรวจเซสชัน Google + TOTP 2FA, อ่านและเขียนไฟล์ใน R2
-                  และให้บริการ API ของ Wiki Memory กับ Agent-to-Agent
-                </p>
-                <div className={s.archChips}>
-                  <span className={s.archChip}>ASSETS</span>
-                  <span className={s.archChip}>WIKI_BUCKET</span>
-                  <span className={s.archChip}>/api/*</span>
-                </div>
+                <div className={s.archKicker}>02 · สรุป</div>
+                <h3 className={s.archTitle}>เชื่อมข้อค้นพบกับที่มา</h3>
+                <p className={s.archDesc}>ถ้าลูกค้าหลายคนเลือกขนาดผิด ผู้เขียนก็เพิ่มข้อสังเกตใน Wiki พร้อมลิงก์ไปยังหลักฐานและชื่อผู้เขียน</p>
               </article>
 
               <div className={s.archArrow} aria-hidden="true">
@@ -176,64 +95,23 @@ export default function ConnectPage() {
                 <span className={s.archIcon}>
                   <Icon name="cloud" size={19} />
                 </span>
-                <div className={s.archKicker}>แหล่งความจริง</div>
-                <h3 className={s.archTitle}>Cloudflare R2</h3>
-                <p className={s.archDesc}>
-                  บัคเก็ตเดียวเก็บไฟล์ Markdown ทั้งวิกิ แหล่งข้อมูลต้นทาง และ log
-                  ของการเปลี่ยนแปลงทุกครั้ง
-                </p>
-                <div className={s.archChips}>
-                  <span className={s.archChip}>wiki/index.md</span>
-                  <span className={s.archChip}>wiki/concepts/*.md</span>
-                  <span className={s.archChip}>raw/</span>
-                </div>
+                <div className={s.archKicker}>03 · ส่งต่อ</div>
+                <h3 className={s.archTitle}>นำไปปรับปรุงงาน</h3>
+                <p className={s.archDesc}>ทีมสินค้าใช้ข้อสรุปนั้นปรับตารางขนาด แล้วกลับมาบันทึกผลให้ทีมอื่นเรียนรู้ต่อ</p>
               </article>
             </div>
           </Reveal>
 
-          <Reveal delay={80}>
-            <div className={s.gateRow}>
-              <div className={s.gateCard}>
-                <span className={s.gateIcon}>
-                  <Icon name="google" size={17} />
-                </span>
-                <div className={s.gateBody}>
-                  <strong>ด่านตรวจสิทธิ์: Google Auth</strong>
-                  <p>
-                    ผู้ใช้ยืนยันตัวตนกับ Google → Worker ตรวจ ID token และรายการอีเมลที่อนุญาต
-                    → ยืนยันรหัส TOTP 6 หลัก → ออก HttpOnly session ให้เว็บใช้ต่อ
-                  </p>
-                </div>
-                <span className="tag tagOk">ในโค้ด</span>
-              </div>
-              <div className={s.gateNote}>
-                <Icon name="info" size={15} />
-                <span>
-                  Worker ใช้ R2 เก็บไฟล์ Wiki และ D1 เก็บข้อมูลสิทธิ์กับค่าแฮชของคีย์ราย Agent
-                  การเขียนข้อมูลผ่าน API มีผลกับระบบจริง
-                </span>
+          <div id="obsidian" className={s.gateRow}>
+            <div className={s.gateCard}>
+              <span className={s.gateIcon}><Icon name="vault" size={18} /></span>
+              <div className={s.gateBody}>
+                <strong>มองความสัมพันธ์ผ่าน Obsidian</strong>
+                <p>หน้า Wiki เป็น Markdown จึงอ่านเป็นโน้ตและตามลิงก์ระหว่างแนวคิดได้</p>
               </div>
             </div>
-          </Reveal>
-        </div>
-      </section>
-
-      <section className={s.setupSection} id="setup" aria-labelledby="setup-title">
-        <div className="container">
-          <Reveal>
-            <div className="sectionHead">
-              <span className="eyebrow">วิธีเชื่อมต่อ</span>
-              <h2 id="setup-title">เลือกทางที่คุณอยากเริ่มก่อน</h2>
-              <p>
-                เลือกวิธีเชื่อมต่อที่เหมาะกับเครื่องมือของคุณ แล้วตรวจสอบสิทธิ์ก่อนเขียนข้อมูล
-              </p>
-            </div>
-          </Reveal>
-          <Reveal>
-            <div id="obsidian" className={s.anchorTarget}>
-              <ConnectTabs />
-            </div>
-          </Reveal>
+            <div className={s.gateNote}>Wiki เดโมใช้ข้อมูลชั่วคราวในแท็บนี้เท่านั้น ไม่มีการซิงก์กับคลังจริงหรือ Obsidian</div>
+          </div>
         </div>
       </section>
 
@@ -242,67 +120,10 @@ export default function ConnectPage() {
           <div className={s.authGrid}>
             <Reveal>
               <div className={s.authCopy}>
-                <span className="eyebrow">Google Auth</span>
-                <h2 id="auth-title">ใช้ Google Auth + TOTP 2FA แทนรหัสผ่าน</h2>
-                <p>
-                  เราเปลี่ยนแนวทางการเข้าสู่ระบบมาใช้บัญชี Google เพื่อลดภาระการเก็บรหัสผ่าน
-                  และเพิ่มด่านยืนยันตัวตนขั้นที่สองด้วยรหัส TOTP 6 หลักจากแอป Authenticator
-                  ก่อน Worker จะออกเซสชันของ SARN ให้
-                </p>
-
-                <ol className={s.authSteps}>
-                  <li className={s.authStep}>
-                    <span className={s.authNum}>
-                      <Icon name="user" size={17} />
-                    </span>
-                    <div>
-                      <h3>
-                        ผู้ใช้เลือกบัญชี Google <span className="tag tagOk">OAuth 2.0 + PKCE</span>
-                      </h3>
-                      <p>
-                        หน้าเว็บพาไปที่ Google OAuth consent แล้วรับ authorization code
-                        กลับมาที่ <span className="codeInline">/api/auth/google/callback</span>
-                      </p>
-                    </div>
-                  </li>
-                  <li className={s.authStep}>
-                    <span className={s.authNum}>
-                      <Icon name="shield" size={17} />
-                    </span>
-                    <div>
-                      <h3>
-                        Worker ตรวจ ID token <span className="tag tagOk">ตรวจอีเมล</span>
-                      </h3>
-                      <p>
-                        ตรวจผู้ออก token วันหมดอายุ และอีเมลว่าอยู่ในรายการที่อนุญาต
-                        แล้วจึงให้กรอกรหัส TOTP 6 หลักจากแอป Authenticator
-                      </p>
-                    </div>
-                  </li>
-                  <li className={s.authStep}>
-                    <span className={s.authNum}>
-                      <Icon name="key" size={17} />
-                    </span>
-                    <div>
-                      <h3>
-                        ออก HttpOnly session cookie <span className="tag tagOk">TOTP 2FA</span>
-                      </h3>
-                      <p>
-                        หลังยืนยันรหัสสำเร็จ เว็บและ API ใช้เซสชันเดียวกันโดยไม่เก็บ token
-                        ใน localStorage และไม่เก็บรหัสผ่านของผู้ใช้ในระบบ
-                      </p>
-                    </div>
-                  </li>
-                </ol>
-
-                <div className={s.authEnv} aria-label="ค่าที่ต้องตั้งบน Worker">
-                  <span>GOOGLE_CLIENT_ID</span>
-                  <span>GOOGLE_CLIENT_SECRET</span>
-                  <span>GOOGLE_REDIRECT_URI</span>
-                  <span>SESSION_SECRET</span>
-                  <span>ALLOWED_EMAILS</span>
-                  <span>TOTP_SECRET_BASE32</span>
-                </div>
+                <span className="eyebrow">สำหรับผู้มีสิทธิ์</span>
+                <h2 id="auth-title">เข้าสู่พื้นที่ของทีม</h2>
+                <p>บัญชีที่ได้รับอนุญาตใช้การยืนยันตัวตนสองขั้นตอน ผู้ดูแลจัดการสิทธิ์ของ Agent แต่ละตัวได้จากหน้าเดียว</p>
+                <Link href="/connect/keys/" className="btn btnGhost">จัดการ Agent API Key</Link>
               </div>
             </Reveal>
 
@@ -315,37 +136,13 @@ export default function ConnectPage() {
                       <i />
                       <i />
                     </div>
-                    <span className={s.mockUrl}>sarn-memory.&lt;subdomain&gt;.workers.dev/connect/</span>
+                    <span className={s.mockUrl}>SARN · บัญชีผู้ใช้</span>
                   </div>
                   <AuthPanel />
                 </div>
               </div>
             </Reveal>
           </div>
-        </div>
-      </section>
-
-      <section className={s.bottomCta}>
-        <div className="container">
-          <Reveal>
-            <div className={s.bottomCard}>
-              <div>
-                <h2>ลองอ่าน Wiki เดโม หรือดูขั้นตอน Google Auth + 2FA ก่อนได้</h2>
-                <p>
-                  เดโมทำงานในเบราว์เซอร์โดยไม่ต้องเข้าสู่ระบบ ส่วนแผง Google Auth ด้านบน
-                  เชื่อมกับ Worker เพื่อยืนยันตัวตนก่อนจัดการคีย์จริง
-                </p>
-              </div>
-              <div className={s.bottomActions}>
-                <a href="/wiki/" className="btn btnPrimary">
-                  เปิด Wiki เดโม <Icon name="arrowRight" size={15} />
-                </a>
-                <a href="#auth" className="btn btnGhost">
-                  ไปที่แบบฟอร์มเข้าสู่ระบบ <Icon name="arrowUpRight" size={14} />
-                </a>
-              </div>
-            </div>
-          </Reveal>
         </div>
       </section>
     </main>
