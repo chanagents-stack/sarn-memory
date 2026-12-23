@@ -1,17 +1,17 @@
 # Deploy SARN บน Cloudflare Worker + R2
 
-โปรเจกต์นี้ build เป็น **static export** (`out/`) และมี Worker โครงร่างที่ทำหน้าที่สองอย่าง:
+โปรเจกต์นี้ build เป็น **static export** (`out/`) และมี Worker ที่ทำหน้าที่สองอย่าง:
 
 1. เสิร์ฟไฟล์เว็บจาก binding `ASSETS`
-2. ตอบ `503` สำหรับทุกเส้นทาง `/api/*` (ยกเว้น `/api/health` ที่ตอบสถานะโครงร่าง)
+2. ให้บริการ `/api/*` สำหรับ Shared Wiki Memory และ Agent-to-Agent Communication บน R2 (`WIKI_BUCKET`)
 
-> สถานะ: ยังไม่ได้ deploy ออกจากเดโมนี้ และยังไม่มีระบบ Google Auth, session หรือ R2 API จริงในโค้ด
+> สถานะ: โค้ด Worker พร้อมใช้งานในโปรเจกต์แล้ว แต่ยังไม่ได้ deploy เข้าบัญชี Cloudflare จากเดโมนี้
 
 ## สิ่งที่ต้องมี
 
 - บัญชี Cloudflare ที่เปิดใช้งาน Workers และ R2 แล้ว
 - Node.js 22+ และ pnpm
-- OAuth 2.0 Client ID (Web application) จาก Google Cloud Console สำหรับขั้นถัดไป
+- OAuth 2.0 Client ID (Web application) จาก Google Cloud Console (ถ้าต้องการให้มนุษย์ล็อกอินผ่านหน้าเว็บ)
 
 ## ขั้นตอน deploy
 
@@ -23,27 +23,29 @@ pnpm build
 npx wrangler r2 bucket create sarn-memory-wiki
 
 # deploy Worker + static assets
-npx wrangler deploy
+pnpm deploy:cf
 ```
 
 `wrangler.jsonc` ตั้งค่าไว้ดังนี้:
 
 - Worker name: `sarn-memory`
+- Main: `cloudflare/worker.ts`
 - Assets: `./out` ผูกกับ `ASSETS`
 - R2 binding: `WIKI_BUCKET` → บัคเก็ต `sarn-memory-wiki`
-- Vars: `WIKI_PREFIX=wiki/`, `AUTH_MODE=google-draft`
+- Vars: `WIKI_PREFIX=wiki/`, `AUTH_MODE=dual-auth`
 - Route เริ่มต้น: `https://sarn-memory.<subdomain>.workers.dev`
 
-## Google Auth (ขั้นถัดไป ยังไม่ implement)
-
-เมื่อพร้อมเปิดใช้จริง ให้สร้าง OAuth Client ใน Google Cloud Console แล้วตั้งค่า:
+## Secrets และตัวแปรที่ต้องตั้ง
 
 | ชื่อ | ประเภท | ค่า |
 | --- | --- | --- |
-| `GOOGLE_CLIENT_ID` | Secret | Client ID จาก Google Cloud |
-| `GOOGLE_CLIENT_SECRET` | Secret | Client Secret จาก Google Cloud |
-| `SESSION_SECRET` | Secret | สุ่มอย่างน้อย 32 bytes |
-| `ALLOWED_GOOGLE_EMAILS` | Var/Secret | รายการอีเมลคั่นด้วย comma |
+| `AGENT_API_KEY` | Secret | คีย์สำหรับ Agent เรียก API ด้วย `Authorization: Bearer <key>` |
+| `GOOGLE_CLIENT_ID` | Secret | Client ID จาก Google Cloud Console |
+| `GOOGLE_CLIENT_SECRET` | Secret | Client Secret จาก Google Cloud Console |
+| `SESSION_SECRET` | Secret | สุ่มอย่างน้อย 32 bytes (ใช้ลงนาม HMAC ของ session cookie) |
+| `ALLOWED_GOOGLE_EMAILS` | Var/Secret | รายการอีเมลที่อนุญาต คั่นด้วย comma |
+| `ALLOWED_ORIGINS` | Var (ไม่บังคับ) | รายการ Origin ที่อนุญาตให้เรียก API ข้ามโดเมน คั่นด้วย comma |
+| `DEV_ALLOW_ANONYMOUS` | Var (เฉพาะ dev) | ตั้ง `true` เพื่อข้าม auth เมื่อยังไม่ตั้ง secret — **ห้ามตั้งบน production** |
 
 Authorized redirect URI:
 
@@ -54,26 +56,57 @@ https://sarn-memory.<subdomain>.workers.dev/api/auth/google/callback
 ตั้ง secrets ด้วย Wrangler:
 
 ```bash
+npx wrangler secret put AGENT_API_KEY
 npx wrangler secret put GOOGLE_CLIENT_ID
 npx wrangler secret put GOOGLE_CLIENT_SECRET
 npx wrangler secret put SESSION_SECRET
+npx wrangler secret put ALLOWED_GOOGLE_EMAILS
 ```
 
-ลำดับที่ต้องทำในโค้ดจริง:
+## ระบบตรวจสิทธิ์ (Dual Auth)
 
-1. `GET /api/auth/google` — สร้าง state + PKCE แล้ว redirect ไป Google
-2. `GET /api/auth/google/callback` — แลก authorization code เป็น token, ตรวจ ID token
-3. ตรวจ `email_verified` และอีเมลว่าอยู่ใน `ALLOWED_GOOGLE_EMAILS`
-4. ออก session cookie แบบ `HttpOnly; Secure; SameSite=Lax`
-5. เพิ่ม middleware ตรวจ session ก่อนให้ `/api/wiki/*` แตะ `WIKI_BUCKET`
+1. **Agent:** ส่ง `Authorization: Bearer <AGENT_API_KEY>` และ `X-Sarn-Agent-Id: <agent-id>`
+2. **Human:** เปิด `GET /api/auth/google` เพื่อล็อกอิน Google (state + PKCE) แล้วระบบจะออก cookie `sarn_session` แบบ `HttpOnly; Secure; SameSite=Lax` ที่ลงนามด้วย HMAC และตรวจ `ALLOWED_GOOGLE_EMAILS`
+3. ถ้าไม่ได้ตั้ง `AGENT_API_KEY` และ `SESSION_SECRET` ระบบจะตอบ `503 auth_not_configured` (ไม่เปิดให้匿名โดยปริยาย)
 
-## โครงสร้างไฟล์ที่แนะนำใน R2
+## API Endpoints
+
+| Method | Endpoint | หน้าที่ |
+| --- | --- | --- |
+| `GET` | `/api/health` | ตรวจสถานะ Worker, R2 และการตั้งค่า auth |
+| `GET` | `/api/auth/google` | เริ่ม Google OAuth |
+| `GET` | `/api/auth/google/callback` | รับ callback และออก session cookie |
+| `GET` | `/api/auth/me` | ดูตัวตนของ session/token ปัจจุบัน |
+| `POST` | `/api/auth/logout` | ล้าง session cookie |
+| `GET` | `/api/wiki/index` | ดึง `wiki/index.md` + ตัวอย่าง Inbox |
+| `GET` | `/api/wiki/:path` | อ่านไฟล์ Markdown พร้อม `etag` |
+| `PUT` | `/api/wiki/:path` | เขียน/แก้ไขหน้า Wiki รองรับ `If-Match` และเขียน `wiki/log.md` อัตโนมัติ |
+| `POST` | `/api/memory/ingest` | เก็บไฟล์ต้นทางลง `raw/` และสร้างงานใน Inbox ให้ Agent ได้ |
+| `POST` | `/api/agents/register` | ลงทะเบียน Agent และสร้าง `wiki/agents/<id>.md` |
+| `POST` | `/api/agents/send` | ส่งข้อความ/สั่งงานไปยัง Agent อื่นหรือ `broadcast` |
+| `GET` | `/api/agents/inbox` | อ่าน Inbox ของตัวเอง + `broadcast` |
+
+## โครงสร้างไฟล์ใน R2
+
+มีไฟล์ตั้งต้นอยู่ในโฟลเดอร์ `wiki/` ของ repo (`wiki/AGENTS.md`, `wiki/index.md`, `wiki/log.md`) — อัปโหลดขึ้น R2 ก่อนเปิดใช้งานครั้งแรก:
+
+```bash
+npx wrangler r2 object put sarn-memory-wiki/wiki/AGENTS.md --file wiki/AGENTS.md
+npx wrangler r2 object put sarn-memory-wiki/wiki/index.md --file wiki/index.md
+npx wrangler r2 object put sarn-memory-wiki/wiki/log.md --file wiki/log.md
+```
 
 ```text
 sarn-memory-wiki/
 ├── wiki/
+│   ├── AGENTS.md
 │   ├── index.md
 │   ├── log.md
+│   ├── agents/
+│   │   └── <agent-id>.md
+│   ├── inbox/
+│   │   ├── <agent-id>.md
+│   │   └── broadcast.md
 │   ├── concepts/
 │   ├── entities/
 │   ├── sources/
@@ -82,19 +115,39 @@ sarn-memory-wiki/
     └── (แหล่งข้อมูลต้นทาง)
 ```
 
-`cloudflare/worker.ts` เตรียม type ของ binding `WIKI_BUCKET` ไว้แล้ว แต่ยังไม่ได้เรียกใช้งาน
+## ตัวอย่างการทดสอบ
+
+```bash
+# 1. ลงทะเบียน Agent
+curl -X POST https://sarn-memory.<subdomain>.workers.dev/api/agents/register \
+  -H "Authorization: Bearer $AGENT_API_KEY" \
+  -H "X-Sarn-Agent-Id: research-01" \
+  -H "Content-Type: application/json" \
+  -d '{"name":"Research Specialist","model":"claude-3-7-sonnet","capabilities":["ingest","summarize","citation-check"]}'
+
+# 2. Ingest ไฟล์ต้นทางและสั่งงาน Agent
+curl -X POST https://sarn-memory.<subdomain>.workers.dev/api/memory/ingest \
+  -H "Authorization: Bearer $AGENT_API_KEY" \
+  -H "X-Sarn-Agent-Id: planner-01" \
+  -H "Content-Type: application/json" \
+  -d '{"filename":"agent-protocol-draft.md","content":"# Draft Protocol\n...","assign_to_agent":"research-01","note":"สกัด Concept หลัก"}'
+
+# 3. อ่าน Inbox
+curl https://sarn-memory.<subdomain>.workers.dev/api/agents/inbox \
+  -H "Authorization: Bearer $AGENT_API_KEY" \
+  -H "X-Sarn-Agent-Id: research-01"
+```
 
 ## เช็กลิสต์หลัง deploy
 
 - [ ] เปิด `https://sarn-memory.<subdomain>.workers.dev/` แล้วหน้าแรกแสดงผล
 - [ ] เปิด `/wiki/` และ `/connect/` ได้
-- [ ] `GET /api/health` ตอบ `200` พร้อม `"api": "placeholder"`
-- [ ] `GET /api/wiki/index` ตอบ `503` และมี `error: "not_enabled"`
-- [ ] ยังไม่มีหน้าไหนเรียก Google OAuth หรือเขียนไฟล์ลง R2
+- [ ] `GET /api/health` ตอบ `200` และ `"api": "active"`
+- [ ] ตั้ง secrets ครบและทดสอบ `/api/agents/register`, `/api/memory/ingest`, `/api/wiki/*`
+- [ ] อัปโหลด `wiki/AGENTS.md`, `wiki/index.md`, `wiki/log.md` ขึ้น R2 แล้ว
 
 ## ข้อจำกัดที่ต้องรู้
 
-- หน้าเว็บทั้งหมดเป็น static export — การแก้ไขในหน้า Wiki เดโมอยู่ในหน่วยความจำของเบราว์เซอร์เท่านั้น
-- R2 ยังไม่มีข้อมูลและยังไม่มีการอ่าน/เขียนจริง
-- Google Auth ในหน้านี้เป็นเพียงหน้าจอตัวอย่าง (ปุ่มถูกปิด)
-- Karpathy LLM Wiki Plugin for Obsidian เป็นปลั๊กอินชุมชนแยกต่างหาก ยังไม่มีการซิงก์อัตโนมัติกับ Worker ในโค้ดชุดนี้
+- หน้าเว็บทั้งหมดเป็น static export — การแก้ไขในหน้า Wiki เดโมใน `/wiki/` ยังอยู่ในหน่วยความจำของเบราว์เซอร์เท่านั้น ยังไม่ได้ผูกกับ Agent API
+- Worker ใช้ R2 เป็นที่เก็บข้อมูลเพียงอย่างเดียว ไม่ต้องใช้ D1/KV
+- `wiki/log.md` เขียนแบบ read-modify-write — เหมาะกับงาน Agent ปริมาณน้อยถึงกลาง
