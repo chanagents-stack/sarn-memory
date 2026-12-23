@@ -17,6 +17,9 @@ import {
   verifyTotp,
 } from "../security/crypto-totp";
 
+import { overloaded } from "../middleware/rate-observe";
+import { readBoundedJson, BodyTooLarge } from "../middleware/body";
+
 const SESSION_COOKIE = "sarn_session";
 const OAUTH_COOKIE = "sarn_oauth";
 const SESSION_TTL_SECONDS = 60 * 60 * 8;
@@ -154,11 +157,32 @@ function oauthError(
   return jsonFor(request, env, { error: code, message }, status);
 }
 
+function agentKey(env: Env, id: string | null): string | undefined {
+  if (env.AGENT_KEYS_JSON === undefined) return env.AGENT_API_KEY;
+  // An invalid map must never silently reactivate the shared credential.
+  if (!id || id === "broadcast") return undefined;
+  try {
+    const keys = JSON.parse(env.AGENT_KEYS_JSON);
+    if (!keys || typeof keys !== "object" || Array.isArray(keys)) return undefined;
+    const seen = new Set<string>();
+    for (const [name, key] of Object.entries(keys)) {
+      if (parseAgentId(name) !== name || name === "broadcast" || typeof key !== "string" ||
+          key.length < 32 || /\s/.test(key) || seen.has(key) || key === env.AGENT_API_KEY) return undefined;
+      seen.add(key);
+    }
+    return Object.prototype.hasOwnProperty.call(keys, id) ? keys[id] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function verifyAgentAuth(request: Request, env: Env): AuthResult | null {
   const header = request.headers.get("Authorization");
   if (!header || !header.startsWith("Bearer ")) return null;
   const token = header.slice(7).trim();
-  if (!env.AGENT_API_KEY || !timingSafeEqual(token, env.AGENT_API_KEY)) {
+  const agentId = parseAgentId(request.headers.get("X-Sarn-Agent-Id"));
+  const expected = agentKey(env, agentId);
+  if (!expected || token.length > 8192 || !timingSafeEqual(token, expected)) {
     return {
       ok: false,
       status: 401,
@@ -168,7 +192,6 @@ function verifyAgentAuth(request: Request, env: Env): AuthResult | null {
       role: "none",
     };
   }
-  const agentId = parseAgentId(request.headers.get("X-Sarn-Agent-Id"));
   if (!agentId) {
     return {
       ok: false,
@@ -188,6 +211,7 @@ async function readSession(request: Request, env: Env): Promise<SessionPayload |
   if (!raw) return null;
   const payload = await verifyToken<SessionPayload>(raw, env.SESSION_SECRET);
   if (!payload || typeof payload.sub !== "string" || !payload.sub) return null;
+  if (!allowedEmails(env).includes(payload.sub.toLowerCase())) return null;
   if (typeof payload.mfa_verified !== "boolean") return null;
   return payload;
 }
@@ -213,6 +237,9 @@ function record2faFailure(email: string, now: number): number {
 }
 
 async function handleGoogleLogin(request: Request, env: Env, url: URL): Promise<Response> {
+  if (await overloaded(env, "login")) {
+    return jsonFor(request, env, { error: "rate_limited" }, 429, { "retry-after": "10" });
+  }
   const clientId = env.GOOGLE_CLIENT_ID?.trim();
   const clientSecret = env.GOOGLE_CLIENT_SECRET?.trim();
   if (!clientId || !clientSecret || !env.SESSION_SECRET) {
@@ -330,6 +357,9 @@ async function handleGoogleCallback(request: Request, env: Env, url: URL): Promi
       "Google redirect URI is invalid",
       503,
     );
+  }
+  if (await overloaded(env, "callback")) {
+    return jsonFor(request, env, { error: "rate_limited" }, 429, { "retry-after": "10" });
   }
   const tokenResponse = await fetch("https://oauth2.googleapis.com/token", {
     method: "POST",
@@ -530,6 +560,9 @@ async function handleTwoFactorVerify(request: Request, env: Env): Promise<Respon
     );
   }
 
+  if (await overloaded(env, "mfa")) {
+    return jsonFor(request, env, { error: "rate_limited" }, 429, { "retry-after": "10" });
+  }
   const email = session.sub.toLowerCase();
   const now = Date.now();
   if (failed2faAttempts.size > 1000 || usedTotpSteps.size > 1000) pruneReplayState(now);
@@ -552,8 +585,11 @@ async function handleTwoFactorVerify(request: Request, env: Env): Promise<Respon
 
   let body: unknown;
   try {
-    body = await request.json();
-  } catch {
+    body = await readBoundedJson(request, 4096);
+  } catch (error) {
+    if (error instanceof BodyTooLarge) {
+      return jsonFor(request, env, { error: "body_too_large" }, 413);
+    }
     return jsonFor(
       request,
       env,
@@ -561,7 +597,7 @@ async function handleTwoFactorVerify(request: Request, env: Env): Promise<Respon
       400,
     );
   }
-  if (!body || typeof body !== "object") {
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
     return jsonFor(
       request,
       env,
@@ -675,12 +711,13 @@ export async function authenticateRequest(request: Request, env: Env): Promise<A
     return { ok: true, actor: session.sub, role: "human" };
   }
 
-  if (!env.AGENT_API_KEY && !env.SESSION_SECRET && env.DEV_ALLOW_ANONYMOUS === "true") {
+  const unconfigured = !env.AGENT_API_KEY && env.AGENT_KEYS_JSON === undefined && !env.SESSION_SECRET;
+  if (unconfigured && env.DEV_ALLOW_ANONYMOUS === "true" && ["localhost", "127.0.0.1", "[::1]"].includes(new URL(request.url).hostname)) {
     const agentId = parseAgentId(request.headers.get("X-Sarn-Agent-Id")) || "dev-agent";
     return { ok: true, actor: agentId, role: "agent" };
   }
 
-  if (!env.AGENT_API_KEY && !env.SESSION_SECRET) {
+  if (unconfigured) {
     return {
       ok: false,
       status: 503,

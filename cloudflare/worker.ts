@@ -25,6 +25,8 @@ import {
 } from "./middleware/path-guard";
 import { authenticateRequest, handleAuthRoutes } from "./routes/auth.routes";
 import { isValidTotpSecret, randomToken } from "./security/crypto-totp";
+import { overloaded, shouldLimit, type RateContext } from "./middleware/rate-observe";
+import { readBoundedJson, BodyTooLarge } from "./middleware/body";
 
 const MAX_WIKI_CONTENT_CHARS = 1_500_000;
 const MAX_RAW_CONTENT_CHARS = 4_000_000;
@@ -74,8 +76,11 @@ async function readJsonBody<T>(
   env: Env,
 ): Promise<{ ok: true; data: T } | { ok: false; response: Response }> {
   try {
-    const data = (await request.json()) as T;
-    if (!data || typeof data !== "object") {
+    const path = new URL(request.url).pathname;
+    const limit = path === "/api/memory/ingest" ? 16 * 1024 * 1024
+      : path.startsWith("/api/wiki/") ? 6 * 1024 * 1024 : 64 * 1024;
+    const data = await readBoundedJson(request, limit) as T;
+    if (!data || typeof data !== "object" || Array.isArray(data)) {
       return {
         ok: false,
         response: apiJson(
@@ -87,7 +92,10 @@ async function readJsonBody<T>(
       };
     }
     return { ok: true, data };
-  } catch {
+  } catch (error) {
+    if (error instanceof BodyTooLarge) {
+      return { ok: false, response: apiJson(request, env, { error: "body_too_large" }, 413) };
+    }
     return {
       ok: false,
       response: apiJson(
@@ -153,7 +161,7 @@ function taskBlock(input: {
     .join("\n");
 }
 
-async function handleApi(request: Request, env: Env, url: URL): Promise<Response> {
+async function handleApi(request: Request, env: Env, url: URL, ctx: RateContext): Promise<Response> {
   const prefix = normalizePrefix(env);
 
   if (request.method === "OPTIONS") {
@@ -168,11 +176,14 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
   if (authRouteResponse) return authRouteResponse;
 
   if (url.pathname === "/api/health" && request.method === "GET") {
+    if (await overloaded(env, "health")) {
+      return apiJson(request, env, { error: "rate_limited" }, 429, { "retry-after": "10" });
+    }
     return apiJson(request, env, {
       ok: true,
       service: "sarn-memory",
       auth: env.AUTH_MODE ?? "dual-auth",
-      auth_configured: Boolean(env.AGENT_API_KEY || env.SESSION_SECRET),
+      auth_configured: Boolean(env.AGENT_KEYS_JSON || env.AGENT_API_KEY || env.SESSION_SECRET),
       google_oauth_configured: Boolean(
         env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET && env.SESSION_SECRET,
       ),
@@ -194,6 +205,11 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
   if (!auth.ok) {
     return apiJson(request, env, { error: auth.error, message: auth.message }, auth.status);
   }
+  const operation = request.method === "GET" ? "read" : "write";
+  if (await overloaded(env, `${auth.role}:${operation}`)) {
+    return apiJson(request, env, { error: "rate_limited" }, 429, { "retry-after": "10" });
+  }
+  if (auth.role === "agent") await shouldLimit(ctx, env, request, "agent");
   const bucket = env.WIKI_BUCKET;
   const actorId = auth.actor;
 
@@ -219,6 +235,16 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
       return apiJson(request, env, { error: "invalid_path", message: "Wiki path must be a safe relative .md path" }, 400);
     }
     const relativePath = r2Key.slice(prefix.length);
+    if (auth.role === "agent") {
+      const ownInbox = relativePath === `inbox/${actorId}.md` && actorId !== "broadcast";
+      const broadcastRead = relativePath === "inbox/broadcast.md" && request.method === "GET";
+      const otherInbox = relativePath.startsWith("inbox/") && !ownInbox && !broadcastRead;
+      const otherProfile = request.method === "PUT" && relativePath.startsWith("agents/") &&
+        relativePath !== `agents/${actorId}.md`;
+      if (otherInbox || otherProfile) {
+        return apiJson(request, env, { error: "forbidden" }, 403);
+      }
+    }
 
     if (request.method === "GET") {
       const obj = await bucket.get(r2Key);
@@ -473,15 +499,27 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
 }
 
 export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async fetch(request: Request, env: Env, ctx: RateContext): Promise<Response> {
     const url = new URL(request.url);
     try {
       if (url.pathname === "/api" || url.pathname.startsWith("/api/")) {
-        return await handleApi(request, env, url);
+        if (!["GET", "HEAD", "OPTIONS"].includes(request.method)) {
+          const origin = request.headers.get("Origin");
+          const browserCookie = /(?:^|;)\s*sarn_session=/.test(request.headers.get("Cookie") || "");
+          if (origin === "null" || (origin !== null && !buildCorsHeaders(request, env)["access-control-allow-origin"]) ||
+              (origin === null && browserCookie)) {
+            return apiJson(request, env, { error: "origin_forbidden" }, 403);
+          }
+        }
+        const scope = url.pathname.startsWith("/api/auth/") ? "auth" : "api";
+        if (request.method !== "OPTIONS" && await shouldLimit(ctx, env, request, scope)) {
+          return apiJson(request, env, { error: "rate_limited" }, 429, { "retry-after": "60" });
+        }
+        return await handleApi(request, env, url, ctx);
       }
       return await env.ASSETS.fetch(request);
-    } catch (error) {
-      console.error("Unhandled SARN worker error", error);
+    } catch {
+      console.error("Unhandled SARN worker error");
       if (url.pathname === "/api" || url.pathname.startsWith("/api/")) {
         return apiJson(request, env, { error: "internal_error", message: "Unexpected server error" }, 500);
       }

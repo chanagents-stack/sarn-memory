@@ -2,6 +2,15 @@
   "name": "sarn-memory",
   "main": "cloudflare/worker.ts",
   "compatibility_date": "2025-05-01",
+  "keep_vars": true,
+  "observability": { "redact_query_string": true, "logs": { "enabled": true, "head_sampling_rate": 1, "invocation_logs": false, "persist": true } },
+  "ratelimits": [
+    { "name": "BURST_LIMITER", "namespace_id": "7324104", "simple": { "limit": 100, "period": 10 } },
+    { "name": "WRITE_LIMITER", "namespace_id": "7324105", "simple": { "limit": 30, "period": 10 } },
+    { "name": "RATE_OBSERVER", "namespace_id": "7324101", "simple": { "limit": 240, "period": 60 } },
+    { "name": "AUTH_RATE_LIMITER", "namespace_id": "7324102", "simple": { "limit": 30, "period": 60 } },
+    { "name": "BURST_OBSERVER", "namespace_id": "7324103", "simple": { "limit": 100, "period": 10 } }
+  ],
   "assets": {
     "directory": "./out",
     "binding": "ASSETS"
@@ -13,7 +22,10 @@
     }
   ],
   "vars": {
+    "RATE_MODE": "observe",
+    "BURST_MODE": "enforce",
     "WIKI_PREFIX": "wiki/",
-    "AUTH_MODE": "dual-auth"
+    "AUTH_MODE": "dual-auth",
+    "ALLOWED_EMAILS": "chan.agents@gmail.com"
   }
 }

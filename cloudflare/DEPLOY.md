@@ -207,3 +207,47 @@ curl "$BASE/api/auth/me" -b cookies.txt
 - Worker ใช้ R2 เป็นที่เก็บข้อมูลเพียงอย่างเดียว ไม่ต้องใช้ D1/KV
 - `wiki/log.md` เขียนแบบ read-modify-write — เหมาะกับงาน Agent ปริมาณน้อยถึงกลาง
 - การป้องกัน TOTP replay และการจำกัดจำนวนครั้งที่กรอกผิดเก็บในหน่วยความจำของ Worker isolate (ไม่ shared ข้าม isolate) — signed pending session อายุ 10 นาทีและหน้าต่างเวลา ±1 step เป็นแนวป้องกันหลัก; หากต้องการ rate limit ระดับโลกให้ใช้ Durable Object หรือ KV เพิ่ม
+## การแยกสิทธิ์และข้อจำกัดคำขอ
+
+คีย์ร่วม AGENT_API_KEY ยังรองรับระบบเดิม ผู้ถือคีย์ร่วมเลือกชื่อ Agent เองได้ หากต้องการแยกตัวตน ให้เตรียมคีย์สุ่มเฉพาะตัวอย่างน้อย 32 ไบต์ เข้ารหัสแบบ base64url แล้วจัดส่งผ่านช่องทางลับให้ครบก่อนเปลี่ยนระบบ ตั้ง Worker Secret ชื่อ AGENT_KEYS_JSON เป็น JSON object ที่จับคู่ชื่อ Agent กับคีย์ ห้ามใส่ใน vars หรือเก็บใน Git
+
+เมื่อมี secret นี้ ระบบจะปิดการใช้คีย์ร่วมทันที ชื่อต้องตรงกับ X-Sarn-Agent-Id และห้ามใช้ broadcast คีย์ต้องไม่ซ้ำกันหรือซ้ำคีย์ร่วม หาก JSON เสีย ระบบปฏิเสธ Agent ทั้งหมด ให้แก้ secret และทดสอบ /api/auth/me ก่อนยกเลิกคีย์เดิม
+
+Agent อ่านและแก้ Inbox ของตนเองได้ อ่าน broadcast และโปรไฟล์อื่นได้ แต่แก้โปรไฟล์ได้เฉพาะของตนเอง หน้า Wiki ทั่วไปยังแชร์กัน การเอาอีเมลออกจากทั้ง ALLOWED_EMAILS และ ALLOWED_GOOGLE_EMAILS มีผลในคำขอถัดไป
+
+คำขอเปลี่ยนข้อมูลที่ใช้ sarn_session ต้องมี Origin ที่อนุญาต เพดาน JSON สำหรับ 2FA คือ 4 KiB งาน Agent 64 KiB หน้า Wiki 6 MiB และ ingest 16 MiB หากเกินจะได้ 413 แม้ไม่มี Content-Length
+
+ตรวจด้วย npm run test:security ก่อน deploy
+
+## การจำกัดคำขอ API ใน Worker
+
+ก่อน deploy ตรวจว่า namespace_id 7324101 ถึง 7324105 ใน wrangler.jsonc ไม่ซ้ำกับระบบอื่นในบัญชี แล้วรัน `npm run test:rate`, `npm run typecheck` และ `pnpm exec wrangler deploy --dry-run` หลัง build เว็บ
+
+### การป้องกันข้าม IP
+
+`BURST_MODE=enforce` ทำงานแยกจาก RATE_MODE แม้ตั้ง RATE_MODE เป็น observe หรือ off ก็ตาม เกณฑ์ต่อจุดให้บริการใน 10 วินาทีแยกตามงานดังนี้
+
+- 100 ครั้งต่อกลุ่มสำหรับ health, เริ่มล็อกอิน, callback ที่ผ่านการตรวจ state, อ่าน API ของ Agent และอ่าน API ของผู้ใช้
+- 30 ครั้งต่อกลุ่มสำหรับตรวจ MFA หลังตรวจ session, เขียน API ของ Agent และเขียน API ของผู้ใช้
+
+Agent ทุกตัวใช้โควตาร่วมกัน คำขอที่เกินเกณฑ์ได้ 429 พร้อม Retry-After 10 วินาที ให้ดู burst_guard ที่ blocked=true และแยกตาม key หากพบ burst_guard_error ระบบจะใช้การตรวจสิทธิ์ปกติและไม่บล็อกจากตัวนับนี้ หากกระทบการใช้งานให้ตั้ง BURST_MODE เป็น off แล้ว deploy อีกครั้ง
+
+### การวัดและจำกัดราย IP
+
+เฉพาะ observe ใช้ BURST_OBSERVER วัดยอดรวมทุก IP แยก auth กับ api ต่อจุดให้บริการ เกณฑ์ทดลอง 100 คำขอใน 10 วินาที ตรวจ traffic_baseline ที่ aggregate_over_limit=true และ rate_aggregate_error ใน Observability ตัวนับนี้ไม่บล็อกและไม่สามารถยืนยันจำนวน IP หรือระบุการโจมตีได้เอง
+
+กำหนด `vars.RATE_MODE` แล้ว deploy เพื่อเปลี่ยนโหมด
+
+| โหมด | /api/auth/* | API อื่นรวม health และ Agent |
+| --- | --- | --- |
+| observe (เริ่มต้น) | วัดผล | วัดผล |
+| auth | บังคับใช้ | วัดผล |
+| enforce | บังคับใช้ | บังคับใช้ |
+| off | ปิด | ปิด |
+
+เกณฑ์ทดลองต่อ IP ใน 60 วินาทีคือ 30 คำขอสำหรับ auth และ 240 สำหรับ API อื่น ไม่รวม OPTIONS และ static assets ตัวนับของ [Cloudflare](https://developers.cloudflare.com/workers/runtime-apis/bindings/rate-limit/) เป็นค่าประมาณแยกตามจุดให้บริการ ผู้ใช้ที่แชร์ IP ใช้โควตาร่วมกัน การโจมตีจากหลาย IP ยังต้องพิจารณากฎที่ขอบเครือข่าย
+
+ตรวจ rate_shadow แยกตาม scope และสัดส่วน would_limit=true ในช่วงใช้งานสูงสุดก่อนปรับเกณฑ์และเปิด auth แล้วจึงเปิด enforce ข้อมูล agent เป็นส่วนย่อยของ api ที่วัดซ้ำหลังยืนยันตัวตนในโหมด observe และ auth อย่านำยอดมาบวกกัน เฝ้าดูปริมาณ log เพราะโหมดวัดผลบันทึกทุกคำขอ
+
+เมื่อเกินเกณฑ์จะได้ 429 พร้อม Retry-After 60 วินาที ตรวจ rate_blocked และย้อนเป็น observe หากกระทบผู้ใช้จริง ใช้ off เพื่อหยุดการนับและ log ของ middleware หากพบ rate_skipped หรือ rate_shadow_error ให้ตรวจ binding และ CF-Connecting-IP ระบบจะตรวจสิทธิ์ตามปกติแม้ตัวจำกัดใช้งานไม่ได้
+
