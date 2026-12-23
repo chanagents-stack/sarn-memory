@@ -127,10 +127,10 @@ export function SecuritySection() {
         <Reveal>
           <div className="sectionHead">
             <span className="eyebrow">ความปลอดภัย &amp; สถานะ</span>
-            <h2>خططنا للدخولคือ Google Auth — ตอนนี้ยังเป็นแบบร่าง</h2>
+            <h2>Google Auth + TOTP 2FA พร้อมใน Worker — รอ deploy</h2>
             <p>
-              เมื่อเปิดใช้งานจริง ผู้ใช้จะเข้าสู่ระบบด้วยบัญชี Google ผ่าน OAuth 2.0
-              แล้ว Worker จึงออกเซสชันที่ลงชื่อไว้ให้เว็บและ agent ใช้ต่อ
+              Worker รองรับการเข้าสู่ระบบด้วยบัญชี Google ผ่าน OAuth 2.0 (Authorization Code + PKCE)
+              ตรวจ ID token และบังคับยืนยันรหัส TOTP 6 หลักก่อนออกเซสชันที่ลงนามด้วย HMAC
               โดยไม่เก็บรหัสผ่านของผู้ใช้ไว้ในระบบ
             </p>
           </div>
@@ -146,7 +146,7 @@ export function SecuritySection() {
                   </span>
                   <div>
                     <h3 className={s.authTitle}>
-                      เลือกบัญชี Google <span className="tag tagAccent">แบบร่าง</span>
+                      เลือกบัญชี Google <span className="tag tagAccent">OAuth 2.0 + PKCE</span>
                     </h3>
                     <p className={s.authText}>
                       ผู้ใช้กด “ดำเนินการต่อด้วย Google” แล้วยืนยันตัวตนกับ Google โดยตรง
@@ -160,11 +160,11 @@ export function SecuritySection() {
                   </span>
                   <div>
                     <h3 className={s.authTitle}>
-                      Worker ตรวจ ID token <span className="tag tagAccent">แบบร่าง</span>
+                      Worker ตรวจ ID token <span className="tag tagOk">ตรวจอีเมล</span>
                     </h3>
                     <p className={s.authText}>
-                      Worker ตรวจลายเซ็น แหล่งที่มา และวันหมดอายุของ ID token
-                      จากนั้นจับคู่กับรายการอีเมลที่ได้รับอนุญาตก่อนออกเซสชัน
+                      Worker ตรวจผู้ออก token วันหมดอายุ และอีเมลว่าอยู่ในรายการที่อนุญาต
+                      จากนั้นให้กรอกรหัส TOTP 6 หลักจากแอป Authenticator
                     </p>
                   </div>
                 </div>
@@ -174,7 +174,7 @@ export function SecuritySection() {
                   </span>
                   <div>
                     <h3 className={s.authTitle}>
-                      เซสชันแบบ HttpOnly cookie <span className="tag tagAccent">แบบร่าง</span>
+                      เซสชันแบบ HttpOnly cookie <span className="tag tagOk">TOTP 2FA</span>
                     </h3>
                     <p className={s.authText}>
                       เว็บและ API ใช้เซสชันเดียวกันเพื่อตรวจสิทธิ์ก่อนอ่านหรือเขียนไฟล์ใน R2
@@ -184,8 +184,8 @@ export function SecuritySection() {
                 </div>
               </div>
               <p className={s.secFoot}>
-                ต้องการรายละเอียดสัญญา OAuth และค่าที่ต้องตั้งบน Worker?{" "}
-                <Link href="/connect/#auth">ดูแผนในหน้าเชื่อมต่อ</Link>
+                ต้องการรายละเอียด OAuth, TOTP และค่าที่ต้องตั้งบน Worker?{" "}
+                <Link href="/connect/#auth">ดูในหน้าเชื่อมต่อ</Link>
               </p>
             </div>
           </Reveal>
@@ -225,12 +225,13 @@ export function SecuritySection() {
                   <Icon name="google" size={15} />
                 </span>
                 <div>
-                  <span className={s.statusLabel}>Google Auth + เซสชัน</span>
+                  <span className={s.statusLabel}>Google Auth + TOTP 2FA</span>
                   <span className={s.statusDesc}>
-                    แสดงเป็นหน้าจอตัวอย่าง ยังไม่มีการเรียก Google OAuth หรือออกเซสชันจริง
+                    OAuth 2.0 PKCE, session cookie ที่ลงนามด้วย HMAC และ TOTP 2FA พร้อมใน Worker
+                    — ต้อง deploy และตั้งค่า secrets ก่อนใช้งานจริง
                   </span>
                 </div>
-                <span className={s.statusBadge}>แบบร่าง</span>
+                <span className={s.statusBadge}>รอ deploy</span>
               </div>
               <div className={s.statusFoot}>
                 หน้าเว็บนี้ไม่ส่งอีเมล ไม่เก็บรหัสผ่าน และไม่บันทึกไฟล์ขึ้นเซิร์ฟเวอร์ —{" "}
