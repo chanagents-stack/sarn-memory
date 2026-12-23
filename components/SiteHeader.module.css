@@ -130,6 +130,44 @@
   color: var(--accent-deep);
 }
 
+.profile {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px 4px 4px;
+  border-radius: 30px;
+  font-weight: 600;
+}
+.profile:hover { background: var(--paper-2); }
+.username {
+  display: block;
+  max-width: clamp(92px, 11vw, 150px);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.initial {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  color: var(--accent-deep);
+  background: var(--accent-soft);
+}
+.initial::after {
+  content: "";
+  position: absolute;
+  bottom: 0;
+  right: -1px;
+  width: 10px;
+  height: 10px;
+  border: 2px solid var(--card);
+  border-radius: 50%;
+  background: var(--ok);
+}
+
 .actions .cta {
   height: 42px;
   padding: 0 6px 0 18px;
@@ -259,6 +297,9 @@
   .login {
     display: none;
   }
+  .login.profile { display: flex; padding: 0; }
+  .profile .username { display: none; }
+  .panelLink .username { max-width: 80%; }
 
   .actions {
     gap: 6px;
@@ -285,6 +326,7 @@
 }
 
 @media (max-width: 360px) {
+  .login.profile { display: none; }
   .announce {
     font-size: 10px;
   }

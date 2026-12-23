@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import Icon from "@/components/Icon";
 import Reveal from "@/components/Reveal";
-import AuthPanel from "@/components/connect/AuthPanel";
+import AuthPanel, { AccountIntro } from "@/components/connect/AuthPanel";
 import s from "./connect.module.css";
 
 export const metadata: Metadata = {
@@ -28,7 +28,7 @@ export default function ConnectPage() {
               <p>เมื่อ Agent ตัวหนึ่งค้นพบคำตอบ ทีมเก็บข้อสรุปและที่มาไว้ใน Wiki เพื่อให้อีกคนเริ่มงานต่อได้โดยไม่ต้องอ่านบทสนทนาทั้งหมด</p>
               <div className={s.heroActions}>
                 <a href="/wiki/" className="btn btnPrimary">ลองใช้ Wiki เดโม</a>
-                <a href="#auth" className="btn btnGhost">บัญชีของฉัน</a>
+                <a href="#auth" className="btn btnGhost">บัญชี SARN</a>
               </div>
             </div>
             <div className={s.blueprint} aria-label="บทบาทในคลังความรู้">
@@ -120,16 +120,13 @@ export default function ConnectPage() {
           <div className={s.authGrid}>
             <Reveal>
               <div className={s.authCopy}>
-                <span className="eyebrow">สำหรับผู้มีสิทธิ์</span>
-                <h2 id="auth-title">เข้าสู่พื้นที่ของทีม</h2>
-                <p>บัญชีที่ได้รับอนุญาตใช้การยืนยันตัวตนสองขั้นตอน ผู้ดูแลจัดการสิทธิ์ของ Agent แต่ละตัวได้จากหน้าเดียว</p>
-                <Link href="/connect/keys/" className="btn btnGhost">จัดการ Agent API Key</Link>
+                <AccountIntro />
               </div>
             </Reveal>
 
             <Reveal delay={90}>
               <div className={s.mockWrap}>
-                <div className={s.mockWindow} aria-label="เข้าสู่ระบบ SARN ด้วย Google และ TOTP 2FA">
+                <div className={s.mockWindow} aria-label="บัญชี SARN">
                   <div className={s.mockBar}>
                     <div className={s.mockDots} aria-hidden="true">
                       <i />
