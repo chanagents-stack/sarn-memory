@@ -1,0 +1,1130 @@
+.page {
+  position: relative;
+  overflow: hidden;
+  background: var(--paper);
+}
+
+/* ============ HERO ============ */
+.hero {
+  position: relative;
+  padding: calc(var(--top-offset) + 26px) 0 78px;
+  background:
+    radial-gradient(900px 440px at 58% 0%, rgba(255, 220, 204, 0.62), transparent 70%),
+    linear-gradient(180deg, #faf8f2 0%, var(--paper) 70%);
+}
+
+.hero::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto;
+  height: 640px;
+  pointer-events: none;
+  opacity: 0.62;
+  background: repeating-conic-gradient(from 238deg at 58% -4%, rgba(230, 80, 31, 0.075) 0deg 4.5deg, transparent 4.5deg 13deg);
+  -webkit-mask-image: radial-gradient(ellipse 68% 70% at 58% 0%, #000 12%, transparent 72%);
+  mask-image: radial-gradient(ellipse 68% 70% at 58% 0%, #000 12%, transparent 72%);
+}
+
+.crumbs {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 26px;
+  color: var(--faint);
+  font-family: var(--mono);
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1;
+  letter-spacing: 0.04em;
+}
+
+.crumbs a {
+  display: inline-flex;
+  align-items: center;
+  padding: 17px 4px;
+  margin: -17px -4px;
+}
+
+.crumbs a:hover {
+  color: var(--accent-deep);
+}
+
+.heroGrid {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1.06fr) minmax(0, 0.94fr);
+  gap: 54px;
+  align-items: center;
+}
+
+.heroGrid > *,
+.authGrid > * {
+  min-width: 0;
+}
+
+.hero h1 {
+  margin: 15px 0 16px;
+  font-size: clamp(40px, 4.5vw, 60px);
+  font-weight: 600;
+  line-height: 1.09;
+  letter-spacing: -0.04em;
+  text-wrap: balance;
+}
+
+.hero h1 .accent {
+  color: var(--accent-deep);
+  position: relative;
+  white-space: nowrap;
+}
+
+.hero h1 .accent::after {
+  content: "";
+  position: absolute;
+  left: 1%;
+  right: -2%;
+  bottom: 0.02em;
+  z-index: -1;
+  height: 0.23em;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--accent-soft), rgba(255, 218, 201, 0.1));
+  transform: rotate(-1deg);
+}
+
+.heroCopy > p {
+  max-width: 610px;
+  margin: 0 0 26px;
+  color: var(--body);
+  font-size: 16.5px;
+  line-height: 1.82;
+}
+
+.heroActions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+/* blueprint card */
+.blueprint {
+  position: relative;
+  padding: 22px;
+  border: 1px solid var(--line);
+  border-radius: 24px;
+  background: rgba(255, 253, 248, 0.88);
+  box-shadow: var(--shadow);
+  transform: rotate(1deg);
+}
+
+.blueprint::before {
+  content: "";
+  position: absolute;
+  inset: 14px -10px -12px 14px;
+  z-index: -1;
+  border-radius: 24px;
+  background: var(--accent-soft);
+  transform: rotate(-2.2deg);
+}
+
+.bpHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 14px;
+  padding-bottom: 13px;
+  border-bottom: 1px dashed var(--line-2);
+  color: #8c9085;
+  font-family: var(--mono);
+  font-size: 9.5px;
+  font-weight: 600;
+  line-height: 1.4;
+  letter-spacing: 0.11em;
+  text-transform: uppercase;
+}
+
+.bpRow {
+  display: flex;
+  align-items: flex-start;
+  gap: 11px;
+  padding: 11px 2px;
+  border-top: 1px solid var(--line);
+}
+
+.bpRow:first-of-type {
+  border-top: 0;
+  padding-top: 2px;
+}
+
+.bpRow:last-of-type {
+  padding-bottom: 2px;
+}
+
+.bpIcon {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  flex: none;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #faf8f2;
+  color: var(--accent-deep);
+}
+
+.bpBody {
+  min-width: 0;
+  flex: 1;
+}
+
+.bpBody strong {
+  display: block;
+  margin-bottom: 3px;
+  color: var(--ink);
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.45;
+}
+
+.bpBody small {
+  display: block;
+  color: #83877b;
+  font-size: 11.5px;
+  line-height: 1.6;
+}
+
+.bpBody code {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: #555b4e;
+}
+
+.bpTag {
+  flex: none;
+  margin-top: 2px;
+}
+
+/* ============ ARCHITECTURE ============ */
+.archSection {
+  position: relative;
+  padding: 0 0 94px;
+  background: var(--paper);
+  scroll-margin-top: calc(var(--top-offset) + 6px);
+}
+
+.archBoard {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 42px minmax(0, 1.12fr) 42px minmax(0, 1fr);
+  gap: 8px;
+  align-items: stretch;
+  padding: 24px;
+  border: 1px solid var(--line);
+  border-radius: 30px;
+  background:
+    radial-gradient(560px 300px at 50% 50%, rgba(255, 220, 204, 0.55), transparent 72%),
+    linear-gradient(160deg, #fffdf8 0%, #f7f3e9 100%);
+  box-shadow: var(--shadow-sm);
+}
+
+.archNode {
+  display: flex;
+  flex-direction: column;
+  min-height: 230px;
+  padding: 22px 20px;
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  background: rgba(255, 253, 248, 0.86);
+}
+
+.archNodeCore {
+  border-color: rgba(230, 80, 31, 0.34);
+  background: #fffdf8;
+  box-shadow: 0 18px 38px rgba(196, 66, 22, 0.1);
+}
+
+.archIcon {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  margin-bottom: 15px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: #faf8f2;
+  color: var(--accent-deep);
+}
+
+.archNodeCore .archIcon {
+  border-color: transparent;
+  background: var(--ink);
+  color: var(--accent-soft);
+}
+
+.archKicker {
+  margin-bottom: 7px;
+  color: var(--faint);
+  font-family: var(--mono);
+  font-size: 9.5px;
+  font-weight: 600;
+  line-height: 1.4;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+.archTitle {
+  margin: 0 0 8px;
+  font-size: 19px;
+  font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: -0.025em;
+}
+
+.archDesc {
+  margin: 0 0 16px;
+  color: var(--body);
+  font-size: 13px;
+  line-height: 1.75;
+}
+
+.archChips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: auto;
+}
+
+.archChip {
+  padding: 5px 7px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: #faf8f2;
+  color: #555b4e;
+  font-family: var(--mono);
+  font-size: 9.5px;
+  font-weight: 500;
+  line-height: 1.3;
+}
+
+.archNodeCore .archChip {
+  border-color: rgba(230, 80, 31, 0.18);
+  background: var(--accent-wash);
+  color: var(--accent-deep);
+}
+
+.archArrow {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--accent);
+}
+
+.archArrow span {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border: 1px solid #ffd3c0;
+  border-radius: 50%;
+  background: #fffdf8;
+}
+
+.gateRow {
+  display: grid;
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 0.8fr);
+  gap: 16px;
+  margin-top: 16px;
+}
+
+.gateCard {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 18px 18px 17px;
+  border: 1px solid #ffd2bf;
+  border-radius: 18px;
+  background: linear-gradient(150deg, #fff4ee 0%, #ffe8dc 100%);
+}
+
+.gateIcon {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  flex: none;
+  border: 1px solid #ffd7c5;
+  border-radius: 11px;
+  background: #fffdf8;
+}
+
+.gateBody {
+  min-width: 0;
+  flex: 1;
+}
+
+.gateBody strong {
+  display: block;
+  margin-bottom: 3px;
+  color: #4c2a1b;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.gateBody p {
+  margin: 0;
+  color: #7a4a36;
+  font-size: 12.5px;
+  line-height: 1.7;
+}
+
+.gateNote {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 18px;
+  border: 1px dashed var(--line-2);
+  border-radius: 18px;
+  background: rgba(255, 253, 248, 0.55);
+  color: #777b70;
+  font-size: 12.5px;
+  line-height: 1.7;
+}
+
+.gateNote svg {
+  margin-top: 3px;
+  flex: none;
+  color: var(--accent);
+}
+
+/* ============ SETUP TABS ============ */
+.setupSection {
+  position: relative;
+  padding: 0 0 94px;
+  background: var(--paper);
+  scroll-margin-top: calc(var(--top-offset) + 6px);
+}
+
+.anchorTarget {
+  scroll-margin-top: calc(var(--top-offset) + 12px);
+}
+
+.inlineCode {
+  padding: 2px 6px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: #f3f0e7;
+  color: #3c4037;
+  font-family: var(--mono);
+  font-size: 0.9em;
+  white-space: nowrap;
+}
+
+/* ============ AUTH ============ */
+.authSection {
+  position: relative;
+  padding: 0 0 94px;
+  background: var(--paper);
+  scroll-margin-top: calc(var(--top-offset) + 6px);
+}
+
+.authGrid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.02fr) minmax(0, 0.98fr);
+  gap: 56px;
+  align-items: center;
+}
+
+.authCopy h2 {
+  margin: 15px 0 14px;
+  font-size: clamp(34px, 3.6vw, 50px);
+  font-weight: 600;
+  line-height: 1.12;
+  letter-spacing: -0.035em;
+  text-wrap: balance;
+}
+
+.authCopy > p {
+  max-width: 560px;
+  margin: 0;
+  color: var(--body);
+  font-size: 16px;
+  line-height: 1.82;
+}
+
+.authSteps {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin: 26px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.authStep {
+  display: grid;
+  grid-template-columns: 42px 1fr;
+  gap: 13px;
+  align-items: start;
+  min-width: 0;
+  padding: 15px 17px;
+  border: 1px solid var(--line);
+  border-radius: 17px;
+  background: rgba(255, 253, 248, 0.64);
+  overflow-wrap: anywhere;
+}
+
+.authNum {
+  display: grid;
+  place-items: center;
+  width: 35px;
+  height: 35px;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  background: #fff;
+  color: var(--accent-deep);
+}
+
+.authStep h3 {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0 0 3px;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.authStep p {
+  margin: 0;
+  color: var(--body);
+  font-size: 13px;
+  line-height: 1.72;
+}
+
+.authEnv {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 16px;
+}
+
+.authEnv span {
+  padding: 5px 8px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: #faf8f2;
+  color: #5a5f53;
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1.3;
+}
+
+/* login mock */
+.mockWrap {
+  position: relative;
+  isolation: isolate;
+}
+
+.mockWrap::before {
+  content: "";
+  position: absolute;
+  inset: 20px -10px -14px 18px;
+  z-index: -1;
+  border-radius: 26px;
+  background: var(--accent-soft);
+  transform: rotate(2.6deg);
+}
+
+.mockWindow {
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 24px;
+  background: #fffdf8;
+  box-shadow: var(--shadow);
+  transform: rotate(-1.1deg);
+}
+
+.mockBar {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  height: 44px;
+  padding: 0 16px;
+  border-bottom: 1px solid var(--line);
+  background: #f7f4eb;
+}
+
+.mockDots {
+  display: flex;
+  gap: 5px;
+}
+
+.mockDots i {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #d8d3c4;
+}
+
+.mockDots i:first-child {
+  background: #f2a586;
+}
+
+.mockUrl {
+  margin: 0 auto;
+  overflow: hidden;
+  color: #8c9085;
+  font-family: var(--mono);
+  font-size: 9.5px;
+  font-weight: 500;
+  line-height: 1.3;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mockBody {
+  padding: 32px 30px 28px;
+  text-align: center;
+}
+
+.mockBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 20px;
+  padding: 5px 9px;
+  border: 1px dashed rgba(180, 59, 21, 0.34);
+  border-radius: 999px;
+  background: var(--accent-wash);
+  color: var(--accent-deep);
+  font-family: var(--mono);
+  font-size: 9.5px;
+  font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+.mockBody h3 {
+  margin: 0 0 8px;
+  font-size: 26px;
+  font-weight: 600;
+  line-height: 1.2;
+  letter-spacing: -0.03em;
+}
+
+.mockBody > p {
+  max-width: 360px;
+  margin: 0 auto 22px;
+  color: var(--body);
+  font-size: 13.5px;
+  line-height: 1.75;
+}
+
+.mockGoogle {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  width: 100%;
+  height: 48px;
+  padding: 0 18px;
+  border: 1px solid rgba(24, 27, 21, 0.16);
+  border-radius: 999px;
+  background: #fff;
+  color: #24271f;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: not-allowed;
+  opacity: 0.82;
+  box-shadow: 0 6px 16px rgba(52, 38, 12, 0.06);
+}
+
+.mockHint {
+  margin: 12px 0 0;
+  color: #8f9286;
+  font-size: 11.5px;
+  line-height: 1.65;
+}
+
+.mockFlow {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 22px;
+  padding-top: 17px;
+  border-top: 1px dashed var(--line-2);
+  color: #6f7368;
+  font-family: var(--mono);
+  font-size: 9.5px;
+  font-weight: 500;
+  line-height: 1.4;
+}
+
+.mockFlow span {
+  padding: 4px 6px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: #faf8f2;
+}
+
+.mockFlow i {
+  color: var(--accent);
+  font-style: normal;
+}
+
+.mockNotice {
+  margin-top: 16px;
+  padding: 11px 13px;
+  border-radius: 11px;
+  background: #f5f2ea;
+  color: #7b7f73;
+  font-size: 11.5px;
+  line-height: 1.7;
+  text-align: left;
+}
+
+/* ============ BOTTOM CTA ============ */
+.bottomCta {
+  padding: 0 0 92px;
+  background: var(--paper);
+}
+
+.bottomCard {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 26px;
+  flex-wrap: wrap;
+  padding: 34px 38px;
+  border: 1px solid var(--line);
+  border-radius: 28px;
+  background:
+    radial-gradient(420px 220px at 92% 0%, rgba(255, 217, 200, 0.72), transparent 70%),
+    #fffdf8;
+  box-shadow: var(--shadow-sm);
+}
+
+.bottomCard h2 {
+  margin: 0 0 7px;
+  font-size: clamp(24px, 2.6vw, 32px);
+  font-weight: 600;
+  line-height: 1.25;
+  letter-spacing: -0.03em;
+}
+
+.bottomCard p {
+  max-width: 580px;
+  margin: 0;
+  color: var(--body);
+  font-size: 14px;
+  line-height: 1.75;
+}
+
+.bottomActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+@media (max-width: 1024px) {
+  .heroGrid,
+  .authGrid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 40px;
+  }
+
+  .blueprint {
+    max-width: 640px;
+    transform: none;
+  }
+
+  .archBoard {
+    grid-template-columns: 1fr;
+    gap: 10px;
+  }
+
+  .archArrow {
+    transform: rotate(90deg);
+    height: 30px;
+  }
+
+  .archNode {
+    min-height: 0;
+  }
+
+  .gateRow {
+    grid-template-columns: 1fr;
+  }
+
+  .mockWrap {
+    max-width: 600px;
+    margin-inline: auto;
+  }
+
+  .mockWindow {
+    transform: none;
+  }
+}
+
+@media (max-width: 720px) {
+  .hero {
+    padding-bottom: 56px;
+  }
+
+  .hero h1 {
+    font-size: clamp(36px, 10vw, 46px);
+  }
+
+  .heroCopy > p {
+    font-size: 15.5px;
+  }
+
+  .blueprint {
+    padding: 17px 15px;
+    border-radius: 20px;
+  }
+
+  .archSection,
+  .setupSection,
+  .authSection {
+    padding-bottom: 66px;
+  }
+
+  .archBoard {
+    padding: 14px;
+    border-radius: 22px;
+  }
+
+  .archNode {
+    padding: 18px 16px;
+    border-radius: 16px;
+  }
+
+  .gateCard {
+    padding: 15px;
+    flex-wrap: wrap;
+  }
+
+  .gateNote {
+    padding: 15px;
+  }
+
+  .authStep {
+    grid-template-columns: 36px 1fr;
+    gap: 11px;
+    padding: 13px;
+  }
+
+  .authNum {
+    width: 32px;
+    height: 32px;
+    border-radius: 10px;
+  }
+
+  .mockBody {
+    padding: 25px 18px 22px;
+  }
+
+  .mockBody h3 {
+    font-size: 23px;
+  }
+
+  .bottomCta {
+    padding-bottom: 66px;
+  }
+
+  .bottomCard {
+    padding: 24px 19px;
+    border-radius: 22px;
+  }
+
+  .bottomActions {
+    width: 100%;
+  }
+
+  .bottomActions > a {
+    flex: 1 1 100%;
+  }
+}
+
+@media (max-width: 480px) {
+  .hero {
+    padding-bottom: 46px;
+  }
+
+  .crumbs {
+    margin-bottom: 18px;
+    font-size: 10px;
+  }
+
+  .hero h1 {
+    margin: 12px 0 13px;
+    font-size: clamp(29px, 9vw, 36px);
+    line-height: 1.16;
+  }
+
+  .heroCopy > p {
+    margin-bottom: 22px;
+    font-size: 15px;
+    line-height: 1.75;
+  }
+
+  .heroActions {
+    gap: 10px;
+  }
+
+  .heroActions > a {
+    flex: 1 1 100%;
+  }
+
+  .blueprint {
+    padding: 15px 13px;
+  }
+
+  .blueprint::before {
+    inset: 12px -4px -8px 10px;
+  }
+
+  .bpHead {
+    flex-wrap: wrap;
+    gap: 5px 10px;
+    margin-bottom: 11px;
+    padding-bottom: 11px;
+    font-size: 9px;
+  }
+
+  .bpRow {
+    flex-wrap: wrap;
+    gap: 8px 9px;
+    padding: 10px 0;
+  }
+
+  .bpIcon {
+    width: 30px;
+    height: 30px;
+  }
+
+  .bpBody {
+    flex: 1 1 150px;
+  }
+
+  .bpBody strong {
+    font-size: 13px;
+  }
+
+  .bpBody small {
+    font-size: 11px;
+    overflow-wrap: anywhere;
+  }
+
+  .bpBody code {
+    overflow-wrap: anywhere;
+  }
+
+  .bpTag {
+    margin-top: 0;
+    margin-left: 39px;
+  }
+
+  .archBoard {
+    gap: 8px;
+    padding: 11px;
+    border-radius: 18px;
+  }
+
+  .archNode {
+    padding: 16px 13px;
+    border-radius: 14px;
+  }
+
+  .archIcon {
+    width: 36px;
+    height: 36px;
+    margin-bottom: 12px;
+  }
+
+  .archTitle {
+    font-size: 18px;
+  }
+
+  .archDesc {
+    margin-bottom: 13px;
+    font-size: 12.5px;
+    line-height: 1.7;
+  }
+
+  .archArrow {
+    height: 22px;
+  }
+
+  .archArrow span {
+    width: 30px;
+    height: 30px;
+  }
+
+  .gateRow {
+    gap: 10px;
+    margin-top: 10px;
+  }
+
+  .gateCard {
+    gap: 10px;
+    padding: 13px;
+  }
+
+  .gateIcon {
+    width: 32px;
+    height: 32px;
+  }
+
+  .gateBody strong {
+    font-size: 13.5px;
+  }
+
+  .gateBody p,
+  .gateNote {
+    font-size: 12px;
+    line-height: 1.7;
+  }
+
+  .gateNote {
+    gap: 8px;
+    padding: 13px;
+  }
+
+  .inlineCode {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .authGrid {
+    gap: 28px;
+  }
+
+  .authCopy h2 {
+    margin: 12px 0;
+    font-size: 29px;
+    line-height: 1.18;
+  }
+
+  .authCopy > p {
+    font-size: 14.5px;
+    line-height: 1.75;
+  }
+
+  .authSteps {
+    gap: 10px;
+    margin-top: 18px;
+  }
+
+  .authStep {
+    grid-template-columns: 32px 1fr;
+    gap: 10px;
+    padding: 12px 11px;
+    border-radius: 14px;
+  }
+
+  .authNum {
+    width: 30px;
+    height: 30px;
+  }
+
+  .authStep h3 {
+    font-size: 14.5px;
+  }
+
+  .authStep p {
+    font-size: 12.5px;
+    line-height: 1.7;
+  }
+
+  .authEnv span {
+    font-size: 9.5px;
+    overflow-wrap: anywhere;
+  }
+
+  .mockWrap {
+    margin-inline: 4px;
+  }
+
+  .mockWrap::before {
+    inset: 14px -4px -8px 12px;
+    border-radius: 20px;
+  }
+
+  .mockWindow {
+    border-radius: 18px;
+  }
+
+  .mockBar {
+    height: 38px;
+    padding: 0 12px;
+  }
+
+  .mockBody {
+    padding: 22px 14px 18px;
+  }
+
+  .mockBody h3 {
+    font-size: 22px;
+  }
+
+  .mockBody > p {
+    margin-bottom: 18px;
+    font-size: 13px;
+    line-height: 1.7;
+  }
+
+  .mockGoogle {
+    height: 48px;
+    padding: 0 14px;
+    font-size: 13.5px;
+  }
+
+  .mockFlow {
+    gap: 5px;
+    margin-top: 18px;
+    padding-top: 14px;
+    font-size: 9px;
+  }
+
+  .mockNotice {
+    margin-top: 13px;
+    padding: 10px 11px;
+    font-size: 11px;
+  }
+
+  .bottomCard {
+    gap: 18px;
+    padding: 22px 16px;
+  }
+
+  .bottomCard h2 {
+    font-size: 23px;
+  }
+
+  .bottomCard p {
+    font-size: 13.5px;
+  }
+}
+
+@media (max-width: 360px) {
+  .hero h1 {
+    font-size: 28px;
+  }
+
+  .mockBody {
+    padding: 20px 12px 16px;
+  }
+
+  .archChip {
+    font-size: 9px;
+  }
+}
