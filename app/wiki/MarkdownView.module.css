@@ -1,0 +1,238 @@
+.prose {
+  color: #4f544a;
+  font-size: 15.5px;
+  line-height: 1.88;
+}
+
+.prose > :first-child {
+  margin-top: 0;
+}
+
+.prose > :last-child {
+  margin-bottom: 0;
+}
+
+.p {
+  margin: 0 0 16px;
+}
+
+.h3 {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 30px 0 12px;
+  color: var(--ink);
+  font-size: 21px;
+  font-weight: 600;
+  line-height: 1.4;
+  letter-spacing: -0.025em;
+}
+
+.h3::before {
+  content: "";
+  width: 5px;
+  height: 19px;
+  flex: none;
+  border-radius: 3px;
+  background: var(--accent);
+}
+
+.h4 {
+  margin: 22px 0 8px;
+  color: var(--ink);
+  font-size: 16.5px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.ul,
+.ol {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0 0 18px;
+  padding-left: 23px;
+}
+
+.ul li,
+.ol li {
+  padding-left: 3px;
+}
+
+.ul li::marker {
+  color: var(--accent);
+}
+
+.ol li::marker {
+  color: var(--accent-deep);
+  font-family: var(--mono);
+  font-size: 0.86em;
+  font-weight: 600;
+}
+
+.ul strong,
+.ol strong,
+.p strong,
+.blockquote strong {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.blockquote {
+  margin: 22px 0;
+  padding: 14px 17px;
+  border-left: 3px solid var(--accent);
+  border-radius: 0 12px 12px 0;
+  background: var(--accent-wash);
+  color: #6c351f;
+  font-size: 14.5px;
+  line-height: 1.8;
+}
+
+.blockquote p {
+  margin: 0;
+}
+
+.blockquote p + p {
+  margin-top: 8px;
+}
+
+.inlineCode {
+  padding: 2px 6px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: #f3f0e7;
+  color: #3c4037;
+  font-family: var(--mono);
+  font-size: 0.86em;
+  white-space: nowrap;
+}
+
+.url {
+  color: var(--accent-deep);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  overflow-wrap: anywhere;
+}
+
+.url:hover {
+  color: var(--ink);
+}
+
+.wikiLink {
+  display: inline;
+  padding: 1px 3px;
+  margin: 0 1px;
+  border: 0;
+  border-bottom: 1px dashed rgba(180, 59, 21, 0.5);
+  border-radius: 3px;
+  background: rgba(255, 242, 235, 0.75);
+  color: var(--accent-deep);
+  font: inherit;
+  font-weight: 600;
+  line-height: inherit;
+  cursor: pointer;
+  transition:
+    background 0.2s ease,
+    color 0.2s ease,
+    border-color 0.2s ease;
+}
+
+.wikiLink:hover {
+  border-bottom-style: solid;
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: #7d2c0e;
+}
+
+.codeBlock {
+  margin: 0 0 18px;
+  padding: 14px 16px;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  -webkit-overflow-scrolling: touch;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 13px;
+  background: #141811;
+  color: #d9ddcf;
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 1.75;
+}
+
+@media (max-width: 760px) {
+  .prose {
+    font-size: 15px;
+    line-height: 1.82;
+  }
+
+  .h3 {
+    margin-top: 25px;
+    font-size: 19px;
+  }
+
+  .blockquote {
+    padding: 12px 13px;
+    font-size: 14px;
+  }
+}
+
+@media (max-width: 480px) {
+  .prose {
+    font-size: 14.5px;
+    line-height: 1.8;
+  }
+
+  .p {
+    margin-bottom: 14px;
+  }
+
+  .h3 {
+    gap: 8px;
+    margin: 22px 0 10px;
+    font-size: 18px;
+  }
+
+  .h3::before {
+    width: 4px;
+    height: 16px;
+  }
+
+  .h4 {
+    margin: 18px 0 7px;
+    font-size: 15.5px;
+  }
+
+  .ul,
+  .ol {
+    gap: 7px;
+    margin-bottom: 15px;
+    padding-left: 20px;
+  }
+
+  .inlineCode {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .wikiLink {
+    padding: 9px 4px;
+    margin: -9px -4px;
+    overflow-wrap: anywhere;
+  }
+
+  .blockquote {
+    margin: 18px 0;
+    padding: 11px 12px;
+    font-size: 13.5px;
+    line-height: 1.75;
+  }
+
+  .codeBlock {
+    margin-bottom: 15px;
+    padding: 12px 11px;
+    border-radius: 11px;
+    font-size: 11px;
+    line-height: 1.75;
+  }
+}
