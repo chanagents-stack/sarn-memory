@@ -43,9 +43,9 @@ export default function SiteHeader() {
           <span className={styles.sep} aria-hidden="true">
             ·
           </span>
-          <span className={styles.announceMuted}>Google Auth, R2 และ Worker เป็นแบบร่าง</span>
+          <span className={styles.announceMuted}>Worker + Google OAuth + TOTP 2FA พร้อมในโค้ด · รอ deploy</span>
           <Link href="/connect/#auth" className={styles.announceLink}>
-            ดูแผน <Icon name="arrowRight" size={11} />
+            ดูสถานะ <Icon name="arrowRight" size={11} />
           </Link>
         </div>
       </div>
@@ -67,7 +67,7 @@ export default function SiteHeader() {
 
           <div className={styles.actions}>
             <Link
-              href="/login/"
+              href="/connect/#auth"
               className={`${styles.login} ${current === "/login" ? styles.loginActive : ""}`}
             >
               เข้าสู่ระบบ
@@ -106,7 +106,7 @@ export default function SiteHeader() {
                 </Link>
               ))}
               <Link
-                href="/login/"
+                href="/connect/#auth"
                 className={styles.panelLink}
                 onClick={() => setOpen(false)}
               >
@@ -119,7 +119,7 @@ export default function SiteHeader() {
                 เปิด Wiki เดโม
                 <Icon name="arrowRight" size={15} />
               </Link>
-              <p>Google Auth ในหน้านี้เป็นแบบร่าง ยังไม่มีการล็อกอินจริง</p>
+              <p>Google OAuth + TOTP 2FA พร้อมใน Worker — ต้อง deploy และตั้งค่า secrets ก่อนใช้งานจริง</p>
             </div>
           </div>
         )}

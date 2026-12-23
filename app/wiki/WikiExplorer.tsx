@@ -279,7 +279,7 @@ export default function WikiExplorer() {
               <i className="tagDot" /> ใช้งานได้ในเดโม
             </span>
             <span className="tag">ไม่บันทึกขึ้นเซิร์ฟเวอร์</span>
-            <span className="tag tagAccent">Google Auth · แบบร่าง</span>
+            <span className="tag tagAccent">Google Auth + 2FA · รอ deploy</span>
           </div>
         </header>
 
@@ -687,11 +687,11 @@ export default function WikiExplorer() {
               <div>
                 <strong>ยังไม่ได้เข้าสู่ระบบ</strong>
                 <p>
-                  Google Auth เป็นแบบร่าง — เดโมนี้เปิดให้ทุกคนอ่านและเขียนในเบราว์เซอร์
-                  โดยไม่บันทึกข้อมูลของคุณ
+                  Worker รองรับ Google OAuth + TOTP 2FA แล้ว แต่ยังรอ deploy — เดโมนี้จึงเปิดให้ทุกคน
+                  อ่านและเขียนในเบราว์เซอร์โดยไม่บันทึกข้อมูลของคุณ
                 </p>
-                <Link href="/login/" className={s.loginLink}>
-                  ดูหน้าจอเข้าสู่ระบบ <Icon name="arrowRight" size={12} />
+                <Link href="/connect/#auth" className={s.loginLink}>
+                  ไปหน้าเข้าสู่ระบบ <Icon name="arrowRight" size={12} />
                 </Link>
               </div>
             </div>
