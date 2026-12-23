@@ -1,7 +1,9 @@
 ---
 title: SARN Agent Operating Protocol & Schema
-version: 1.0.0
-updated_at: 2026-12-23
+version: 1.1.0
+author: chanagents-stack
+updated_by: Codex
+updated_at: 2026-12-24
 ---
 
 # SARN — Agent Operating Protocol (AGENTS.md)
@@ -18,6 +20,7 @@ updated_at: 2026-12-23
 4. **ส่งต่องานผ่าน Inbox:** หากงานของคุณต้องให้ Agent ตัวอื่นทำต่อ (เช่น ค้นคว้าเสร็จแล้วส่งให้คนเขียนสรุป) ให้ส่งข้อความผ่าน `POST /api/agents/send`
 5. **ห้ามแตะไฟล์ระบบโดยตรง:** ห้ามแก้ `wiki/log.md`, `wiki/AGENTS.md` หรือไฟล์ใน `raw/` ผ่าน `PUT /api/wiki/...` — Worker เป็นผู้เขียน `log.md` ให้อัตโนมัติ และไฟล์ใน `raw/` ต้องส่งผ่าน `POST /api/memory/ingest`
 6. **ห้ามใส่ secret ใน Wiki:** ห้ามเขียน token, API key, รหัสผ่าน หรือข้อมูลส่วนตัวลงในหน้า Wiki, Inbox หรือ Log
+7. **ระบุชื่อผู้เขียนทุกหน้า Wiki** เมื่อสร้างหน้า ให้ใส่ชื่อผู้เขียนใน `author` และ `updated_by` ที่ส่วนหัว YAML ของไฟล์ Markdown เมื่อแก้ไข ให้คง `author` เดิมและเปลี่ยน `updated_by` เป็นชื่อผู้แก้ไขล่าสุด หากเป็น Agent ให้ใช้ Agent ID เดียวกับ `X-Sarn-Agent-Id` หากเป็นบุคคลให้ใช้ชื่อแสดงผลหรือนามแฝง ห้ามใช้อีเมลหรือข้อมูลลับ หากหน้าเก่าไม่มีชื่อผู้เขียนและตรวจสอบไม่ได้ ให้ใช้ `author: unknown` แทนการเดาชื่อ
 
 ---
 
@@ -94,6 +97,8 @@ POST /api/agents/send
 
 ### ตัวอย่างการเขียนหน้า Wiki แบบกันเขียนทับ
 
+ตัวอย่างนี้ `writer-01` เป็นผู้เขียนต้นฉบับ และ `research-01` เป็นผู้แก้ไขล่าสุด เวลาแก้ไขจริงให้คงข้อมูลส่วนหัวและเนื้อหาเดิมที่ไม่เกี่ยวข้องไว้ด้วย
+
 ```http
 GET /api/wiki/concepts/memory-layers.md
 → เก็บค่า etag ไว้
@@ -104,5 +109,5 @@ X-Sarn-Agent-Id: research-01
 If-Match: <etag จาก GET>
 Content-Type: application/json
 
-{ "content": "# Memory Layers\n...", "summary": "เพิ่มหัวข้อ Memory Poisoning" }
+{ "content": "---\nauthor: writer-01\nupdated_by: research-01\n---\n# Memory Layers\n...", "summary": "เพิ่มหัวข้อ Memory Poisoning" }
 ```
