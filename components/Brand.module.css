@@ -1,0 +1,79 @@
+.brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex: none;
+  color: var(--ink);
+}
+
+.mark {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  flex: none;
+  border-radius: 11px;
+  background: var(--ink);
+  color: var(--accent-soft);
+  transition:
+    transform 0.3s ease,
+    background 0.3s ease;
+}
+
+.brand:hover .mark {
+  transform: rotate(-7deg);
+}
+
+.word {
+  font-size: 22px;
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: -0.04em;
+}
+
+.thai {
+  margin-left: 4px;
+  font-family: var(--mono);
+  font-size: 9.5px;
+  font-style: normal;
+  font-weight: 500;
+  line-height: 1;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--faint);
+  vertical-align: 2px;
+}
+
+.inverted {
+  color: #fffdf8;
+}
+
+.inverted .mark {
+  background: var(--accent);
+  color: #fff;
+}
+
+.inverted .thai {
+  color: rgba(255, 253, 248, 0.52);
+}
+
+@media (max-width: 980px) {
+  .brand {
+    padding-block: 5px;
+    margin-block: -5px;
+  }
+}
+
+@media (max-width: 360px) {
+  .brand {
+    gap: 8px;
+  }
+
+  .word {
+    font-size: 20px;
+  }
+
+  .thai {
+    display: none;
+  }
+}
