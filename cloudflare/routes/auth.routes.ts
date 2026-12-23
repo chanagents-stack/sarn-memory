@@ -18,6 +18,7 @@ import {
 } from "../security/crypto-totp";
 
 import { overloaded } from "../middleware/rate-observe";
+import { managedAuth, manageKeys } from "./keys.routes";
 import { readBoundedJson, BodyTooLarge } from "../middleware/body";
 
 const SESSION_COOKIE = "sarn_session";
@@ -176,10 +177,13 @@ function agentKey(env: Env, id: string | null): string | undefined {
   }
 }
 
-function verifyAgentAuth(request: Request, env: Env): AuthResult | null {
+async function verifyAgentAuth(request: Request, env: Env): Promise<AuthResult | null> {
   const header = request.headers.get("Authorization");
   if (!header || !header.startsWith("Bearer ")) return null;
   const token = header.slice(7).trim();
+  if (token.startsWith("sarn_v1_") && (!env.AGENT_API_KEY || !timingSafeEqual(token, env.AGENT_API_KEY))) {
+    return managedAuth(request, env, token);
+  }
   const agentId = parseAgentId(request.headers.get("X-Sarn-Agent-Id"));
   const expected = agentKey(env, agentId);
   if (!expected || token.length > 8192 || !timingSafeEqual(token, expected)) {
@@ -472,7 +476,7 @@ async function handleGoogleCallback(request: Request, env: Env, url: URL): Promi
 }
 
 async function handleAuthMe(request: Request, env: Env): Promise<Response> {
-  const agentAuth = verifyAgentAuth(request, env);
+  const agentAuth = await verifyAgentAuth(request, env);
   if (agentAuth) {
     if (!agentAuth.ok) {
       return jsonFor(
@@ -488,6 +492,7 @@ async function handleAuthMe(request: Request, env: Env): Promise<Response> {
       mfa_required: false,
       mfa_verified: true,
       actor: { id: agentAuth.actor, role: "agent" },
+      scope: agentAuth.scope,
     });
   }
 
@@ -658,6 +663,7 @@ async function handleTwoFactorVerify(request: Request, env: Env): Promise<Respon
 
   const fullSession: SessionPayload = {
     ...session,
+    totp_at: now,
     mfa_verified: true,
     iat: now,
     exp: now + SESSION_TTL_SECONDS * 1000,
@@ -693,7 +699,7 @@ function handleLogout(request: Request, env: Env): Response {
 }
 
 export async function authenticateRequest(request: Request, env: Env): Promise<AuthResult> {
-  const agentAuth = verifyAgentAuth(request, env);
+  const agentAuth = await verifyAgentAuth(request, env);
   if (agentAuth) return agentAuth;
 
   const session = await readSession(request, env);
@@ -745,6 +751,8 @@ export async function handleAuthRoutes(
   url: URL,
 ): Promise<Response | null> {
   switch (url.pathname) {
+    case "/api/admin/keys":
+      return manageKeys(request, env, await readSession(request, env));
     case "/api/auth/google":
       return request.method === "GET"
         ? handleGoogleLogin(request, env, url)

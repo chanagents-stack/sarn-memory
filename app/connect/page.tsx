@@ -42,7 +42,7 @@ export default function ConnectPage() {
                   </span>
                 </a>
                 <Link href="/connect/keys/" className="btn btnGhost">
-                  <Icon name="key" size={16} /> จัดการ API Key (เดโม)
+                  <Icon name="key" size={16} /> จัดการ API Key
                 </Link>
                 <Link href="/wiki/" className="btn btnGhost">
                   ลอง Wiki เดโม

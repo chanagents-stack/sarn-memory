@@ -1,0 +1,95 @@
+const { test } = require("node:test");
+const assert = require("node:assert/strict");
+const { DatabaseSync } = require("node:sqlite");
+const { readFileSync } = require("node:fs");
+const { signToken } = require("../.wrangler/rate-test/security/crypto-totp.js");
+const worker = require("../.wrangler/rate-test/worker.js").default;
+const origin = "https://local.test";
+const endpoint = "/api/admin/keys";
+async function fixture(extra = {}) {
+  const db = new DatabaseSync(":memory:");
+  db.exec(readFileSync(__dirname + "/agent-keys.sql", "utf8"));
+  const env = {
+    ALLOWED_EMAILS: "admin@example.org", KEY_ADMIN_EMAILS: "admin@example.org",
+    TOTP_SECRET_BASE32: "JBSWY3DPEHPK3PXP", SESSION_SECRET: "local-test", AGENT_API_KEY: "legacy",
+    RATE_MODE: "off", WIKI_BUCKET: { get: async () => null, put: async () => ({etag:"a"}) },
+    KEY_DB: { prepare(sql) {
+      const stmt = db.prepare(sql);
+      let args = [];
+      return { bind(...a) { args = a; return this; },
+        first: async () => stmt.get(...args) || null,
+        run: async () => ({ meta: stmt.run(...args) }),
+        all: async () => ({ results: stmt.all(...args) }) };
+    } }
+  };
+  const session = await signToken({ sub: env.ALLOWED_EMAILS, google_sub: "user", exp: Date.now()+3600000,
+    iat: Date.now(), totp_at: Date.now(), mfa_verified: true, ...extra }, env.SESSION_SECRET);
+  const cookie = { Cookie: "sarn_session=" + session };
+  const send = (path, headers = cookie, method = "GET", data) => worker.fetch(new Request(origin + path,
+    { method, headers, body: data && JSON.stringify(data) }), env, { waitUntil() {} });
+  const list = () => send(endpoint);
+  const { csrf } = await (await list()).json();
+  const post = (data, headers = {}) => send(endpoint, { ...cookie, Origin: origin, "Content-Type": "application/json",
+    "X-Sarn-CSRF": csrf, ...headers }, "POST", data);
+  const use = (secret, path = "/api/auth/me", method = "GET", data, agent = "demo") =>
+    send(path, { Authorization: "Bearer " + secret, "X-Sarn-Agent-Id": agent }, method, data);
+  return { db, list, post, use, env, send };
+}
+const create = { action: "create", agent: "demo", scope: "read", days: 7 };
+test("admin restricts sessions, agents, origins and CSRF", async () => {
+  const { list, post, use, send, env } = await fixture();
+  assert.equal((await list()).status, 200);
+  assert.equal((await send(endpoint, {})).status, 401);
+  assert.equal((await use("legacy", endpoint)).status, 401);
+  assert.equal((await post(create, { Origin: "https://other.test" })).status, 403);
+  assert.equal((await post(create, { "X-Sarn-CSRF": "" })).status, 403);
+  env.KEY_ADMIN_EMAILS = "";
+  assert.equal((await list()).status, 403);
+  for (const change of [{totp_at: 0}, {mfa_verified: false}, {totp_at: Date.now()-910000}]) {
+    assert.equal((await (await fixture(change)).list()).status, 401);
+  }
+});
+test("create, scope, rotate, revoke and expire without exposing material", async () => {
+  const { db, list, post, use } = await fixture();
+  for (const invalid of [{agent:"broadcast"}, {scope:"admin"}, {days:0}]) {
+    assert.equal((await post({...create,...invalid})).status,400);
+  }
+  const response = await post(create);
+  assert.equal(response.status, 201);
+  assert.match(response.headers.get("cache-control"), /no-store/);
+  const { secret, id } = await response.json();
+  assert.ok(secret && id);
+  assert.equal((await use(secret, "/api/wiki/index")).status, 200);
+  assert.equal((await use(secret, "/api/wiki/index", "GET", undefined, "other")).status, 401);
+  assert.equal((await use(secret, "/api/wiki/page.md", "PUT", {content:"x"})).status, 403);
+  assert.equal((await use(secret, endpoint)).status, 401);
+  const rows = (await (await list()).json()).keys;
+  assert.ok(rows[0].last_used);
+  assert.equal(rows[0].digest, undefined);
+  assert.ok(!JSON.stringify(db.prepare("SELECT * FROM agent_keys").all()).includes(secret));
+  const rotate = {action:"rotate", id, days:30, scope:"edit", agent:"other"};
+  const second = await (await post(rotate)).json();
+  assert.equal((await post(rotate)).status,409);
+  assert.equal((await use(secret)).status,200);
+  assert.equal((await (await use(second.secret)).json()).scope,"read");
+  assert.equal((await post({action:"revoke",id})).status,200);
+  assert.equal((await use(secret)).status,401);
+  assert.equal((await use(second.secret)).status,200);
+  db.exec("UPDATE agent_keys SET expires_at=1");
+  assert.equal((await use(second.secret)).status,401);
+  assert.equal((await use("legacy")).status,200);
+});
+test("editor and ingest restrictions, legacy availability during D1 outage", async () => {
+  const { env, post, use } = await fixture();
+  const key = async scope => (await (await post({...create,scope})).json()).secret;
+  const editor = await key("edit"), ingest = await key("ingest");
+  const input = {filename:"x",content:"hello"};
+  assert.equal((await use(editor,"/api/wiki/test.md","PUT",input)).status,200);
+  assert.equal((await use(editor,"/api/agents/send","POST",input)).status,403);
+  assert.equal((await use(ingest,"/api/wiki/index")).status,403);
+  assert.equal((await use(ingest,"/api/memory/ingest","POST",{...input,assign_to_agent:"demo"})).status,403);
+  assert.equal((await use(ingest,"/api/memory/ingest","POST",input)).status,200);
+  env.KEY_DB = undefined;
+  assert.equal((await use(ingest)).status,503);
+  assert.equal((await use("legacy","/api/wiki/index")).status,200);
+});

@@ -205,6 +205,13 @@ async function handleApi(request: Request, env: Env, url: URL, ctx: RateContext)
   if (!auth.ok) {
     return apiJson(request, env, { error: auth.error, message: auth.message }, auth.status);
   }
+  if (auth.scope) {
+    const wiki = url.pathname.startsWith("/api/wiki/");
+    const permitted = auth.scope === "ingest"
+      ? url.pathname === "/api/memory/ingest" && request.method === "POST"
+      : wiki && (request.method === "GET" || (auth.scope === "edit" && request.method === "PUT"));
+    if (!permitted) return apiJson(request, env, { error: "scope_forbidden" }, 403);
+  }
   const operation = request.method === "GET" ? "read" : "write";
   if (await overloaded(env, `${auth.role}:${operation}`)) {
     return apiJson(request, env, { error: "rate_limited" }, 429, { "retry-after": "10" });
@@ -323,6 +330,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx: RateContext)
     }
 
     const rawKey = `raw/${cleanName}`;
+    if (auth.scope && assignedTo) return apiJson(request, env, { error: "scope_forbidden" }, 403);
     await bucket.put(rawKey, parsed.data.content);
     await appendWikiLog(bucket, prefix, actorId, "INGEST_RAW", rawKey, note || "Ingested new raw source");
 

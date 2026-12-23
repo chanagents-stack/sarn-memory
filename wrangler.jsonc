@@ -3,6 +3,9 @@
   "main": "cloudflare/worker.ts",
   "compatibility_date": "2025-05-01",
   "keep_vars": true,
+  "d1_databases": [
+    { "binding": "KEY_DB", "database_name": "sarn-agent-keys", "database_id": "dbbe193f-7bb8-4634-9d05-9e56b61ac0f8" }
+  ],
   "observability": { "redact_query_string": true, "logs": { "enabled": true, "head_sampling_rate": 1, "invocation_logs": false, "persist": true } },
   "ratelimits": [
     { "name": "BURST_LIMITER", "namespace_id": "7324104", "simple": { "limit": 100, "period": 10 } },
@@ -22,6 +25,7 @@
     }
   ],
   "vars": {
+    "KEY_ADMIN_EMAILS": "chan.agents@gmail.com",
     "RATE_MODE": "observe",
     "BURST_MODE": "enforce",
     "WIKI_PREFIX": "wiki/",
