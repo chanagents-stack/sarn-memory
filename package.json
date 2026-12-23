@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "test:security": "npm run test:rate && node --test cloudflare/security.test.cjs cloudflare/keys.test.cjs",
+    "test:security": "npm run test:rate && node --test cloudflare/security.test.cjs cloudflare/keys.test.cjs cloudflare/mcp.test.cjs",
     "test:rate": "tsc cloudflare/worker.ts --outDir .wrangler/rate-test --target es2022 --module commonjs --strict --skipLibCheck && node --test cloudflare/rate.test.cjs",
     "dev": "next dev",
     "build": "next build",
@@ -13,9 +13,11 @@
     "cf:deploy": "wrangler deploy"
   },
   "dependencies": {
+    "@modelcontextprotocol/server": "2.6.0",
     "next": "^15.5.0",
     "react": "^19.1.0",
-    "react-dom": "^19.1.0"
+    "react-dom": "^19.1.0",
+    "zod": "4.6.7"
   },
   "devDependencies": {
     "@types/node": "^22.15.0",

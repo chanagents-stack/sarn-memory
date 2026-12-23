@@ -15,6 +15,8 @@
  *   - cloudflare/middleware/path-guard.ts     path sanitization, CORS, agent ids
  */
 
+import { McpServer, createMcpHandler } from "@modelcontextprotocol/server";
+import * as z from "zod/v4";
 import type { Env, R2Bucket } from "./types";
 import { graphFile, wikiGraph } from "./graph";
 import {
@@ -34,6 +36,112 @@ const MAX_WIKI_CONTENT_CHARS = 1_500_000;
 const MAX_RAW_CONTENT_CHARS = 4_000_000;
 const DEMO_PATH = /^\/wiki(?:\/|$)/;
 const PATH_SEGMENT_RE = /^[a-zA-Z0-9._-]+$/;
+const MCP_PROTOCOL_VERSION = "2025-06-18";
+const MCP_PROTOCOL_VERSIONS = new Set([
+  "2024-11-05",
+  "2025-03-26",
+  MCP_PROTOCOL_VERSION,
+]);
+
+type JsonRpcResponse = {
+  jsonrpc: "2.0";
+  id: string | number | null;
+  result?: unknown;
+  error?: { code: number; message: string; data?: unknown };
+};
+
+const MCP_TOOLS = [
+  {
+    name: "wiki_read",
+    description: "Read a wiki Markdown page through the existing Wiki Memory API.",
+    inputSchema: {
+      type: "object",
+      properties: { path: { type: "string", description: "Wiki-relative .md path" } },
+      required: ["path"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "wiki_write",
+    description: "Create or update a wiki Markdown page with optional optimistic locking.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        path: { type: "string" },
+        content: { type: "string" },
+        summary: { type: "string" },
+        if_match: { type: "string", description: "ETag returned by wiki_read" },
+      },
+      required: ["path", "content"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "wiki_index",
+    description: "Read the wiki index and optional agent inbox preview.",
+    inputSchema: {
+      type: "object",
+      properties: { agent_id: { type: "string" } },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "memory_ingest",
+    description: "Ingest a raw source file and optionally assign it to an agent.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        filename: { type: "string" },
+        content: { type: "string" },
+        assign_to_agent: { type: "string" },
+        note: { type: "string" },
+      },
+      required: ["filename", "content"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "agent_register",
+    description: "Register or refresh an agent profile.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        name: { type: "string" },
+        agent_id: { type: "string" },
+        model: { type: "string" },
+        capabilities: { type: "array", items: { type: "string" } },
+        description: { type: "string" },
+      },
+      required: ["name"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "agent_send",
+    description: "Send a task to an agent inbox or broadcast inbox.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        to_agent: { type: "string" },
+        subject: { type: "string" },
+        task: { type: "string" },
+        target_page: { type: "string" },
+        priority: { type: "string", enum: ["low", "normal", "high"] },
+      },
+      required: ["to_agent", "subject", "task"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "agent_inbox",
+    description: "Read an agent inbox and the broadcast inbox.",
+    inputSchema: {
+      type: "object",
+      properties: { agent_id: { type: "string" } },
+      additionalProperties: false,
+    },
+  },
+] as const;
 
 function baseHeaders(extra: Record<string, string> = {}): Record<string, string> {
   return {
@@ -109,6 +217,199 @@ async function readJsonBody<T>(
       ),
     };
   }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function rpcError(
+  id: string | number | null,
+  code: number,
+  message: string,
+  data?: unknown,
+): JsonRpcResponse {
+  return {
+    jsonrpc: "2.0",
+    id,
+    error: data === undefined ? { code, message } : { code, message, data },
+  };
+}
+
+function mcpJson(
+  request: Request,
+  env: Env,
+  data: unknown,
+  status = 200,
+  extraHeaders: Record<string, string> = {},
+): Response {
+  return apiJson(request, env, data, status, {
+    "content-type": "application/json; charset=utf-8",
+    ...extraHeaders,
+  });
+}
+
+function toolArgs(params: Record<string, unknown>): Record<string, unknown> | null {
+  const args = params.arguments;
+  return isRecord(args) ? args : null;
+}
+
+function requiredString(args: Record<string, unknown>, key: string): string | null {
+  const value = args[key];
+  return typeof value === "string" ? value : null;
+}
+
+async function callMcpTool(
+  request: Request,
+  env: Env,
+  ctx: RateContext,
+  name: string,
+  args: Record<string, unknown>,
+): Promise<unknown> {
+  const apiUrl = new URL(request.url);
+  apiUrl.search = "";
+  let method = "GET";
+  let body: string | undefined;
+  const headers = new Headers(request.headers);
+  headers.set("content-type", "application/json");
+
+  switch (name) {
+    case "wiki_read": {
+      const path = requiredString(args, "path");
+      if (path === null) throw new Error("invalid_tool_arguments");
+      apiUrl.pathname = "/api/wiki/" + path;
+      break;
+    }
+    case "wiki_write": {
+      const path = requiredString(args, "path");
+      const content = requiredString(args, "content");
+      if (path === null || content === null) throw new Error("invalid_tool_arguments");
+      apiUrl.pathname = "/api/wiki/" + path;
+      method = "PUT";
+      body = JSON.stringify({
+        content,
+        ...(typeof args.summary === "string" ? { summary: args.summary } : {}),
+      });
+      headers.delete("if-match");
+      if (typeof args.if_match === "string") headers.set("if-match", args.if_match);
+      break;
+    }
+    case "wiki_index": {
+      apiUrl.pathname = "/api/wiki/index";
+      if (typeof args.agent_id === "string") apiUrl.searchParams.set("agent_id", args.agent_id);
+      break;
+    }
+    case "memory_ingest": {
+      const filename = requiredString(args, "filename");
+      const content = requiredString(args, "content");
+      if (filename === null || content === null) throw new Error("invalid_tool_arguments");
+      apiUrl.pathname = "/api/memory/ingest";
+      method = "POST";
+      body = JSON.stringify(args);
+      break;
+    }
+    case "agent_register": {
+      const agentName = requiredString(args, "name");
+      if (agentName === null) throw new Error("invalid_tool_arguments");
+      apiUrl.pathname = "/api/agents/register";
+      method = "POST";
+      body = JSON.stringify(args);
+      break;
+    }
+    case "agent_send": {
+      const toAgent = requiredString(args, "to_agent");
+      const subject = requiredString(args, "subject");
+      const task = requiredString(args, "task");
+      if (toAgent === null || subject === null || task === null) {
+        throw new Error("invalid_tool_arguments");
+      }
+      apiUrl.pathname = "/api/agents/send";
+      method = "POST";
+      body = JSON.stringify(args);
+      break;
+    }
+    case "agent_inbox": {
+      apiUrl.pathname = "/api/agents/inbox";
+      if (typeof args.agent_id === "string") apiUrl.searchParams.set("agent_id", args.agent_id);
+      break;
+    }
+    default:
+      throw new Error("unknown_tool");
+  }
+
+  const apiRequest = new Request(apiUrl, { method, headers, body });
+  const response = await handleApi(apiRequest, env, apiUrl, ctx);
+  let data: unknown;
+  try {
+    data = await response.json();
+  } catch {
+    data = { error: "invalid_api_response" };
+  }
+  return {
+    content: [{ type: "text", text: JSON.stringify(data) }],
+    ...(response.ok ? {} : { isError: true }),
+  };
+}
+
+async function handleMcp(
+  request: Request,
+  env: Env,
+  url: URL,
+  ctx: RateContext,
+): Promise<Response> {
+  if (request.method === "OPTIONS") {
+    return handleApi(request, env, url, ctx);
+  }
+  if (request.method !== "POST") {
+    return mcpJson(request, env, { error: "method_not_allowed" }, 405, { allow: "POST, OPTIONS" });
+  }
+
+  const accept = request.headers.get("Accept") || "";
+  const accepted = accept.split(",").map((item) => item.trim().split(";")[0].toLowerCase());
+  if (!accepted.includes("application/json") || !accepted.includes("text/event-stream")) {
+    return mcpJson(request, env, { error: "not_acceptable" }, 406);
+  }
+  const contentType = request.headers.get("Content-Type")?.split(";")[0].trim().toLowerCase();
+  if (contentType !== "application/json") {
+    return mcpJson(request, env, { error: "unsupported_media_type" }, 415);
+  }
+
+  let payload: unknown;
+  try {
+    payload = await readBoundedJson(request, 64 * 1024);
+  } catch (error) {
+    if (error instanceof BodyTooLarge) {
+      return mcpJson(request, env, rpcError(null, -32600, "Request too large"), 413);
+    }
+    return mcpJson(request, env, rpcError(null, -32700, "Parse error"), 400);
+  }
+
+  const messages = Array.isArray(payload) ? payload : [payload];
+  const listing = messages.find((message) => isRecord(message) && message.method === "tools/list");
+  if (isRecord(listing)) {
+    const auth = await authenticateRequest(request, env);
+    if (!auth.ok) return mcpJson(request, env, rpcError(typeof listing.id === "string" || typeof listing.id === "number" ? listing.id : null, -32001, "Authentication required", { error: auth.error, message: auth.message }), auth.status);
+  }
+  const server = new McpServer({ name: "sarn-memory", version: "1.0.0" });
+  for (const tool of MCP_TOOLS) {
+    const schema = tool.inputSchema as unknown as { properties: Record<string, { type: string; enum?: string[]; description?: string; items?: { type: string } }>; required?: string[] };
+    const shape: Record<string, z.ZodType> = {};
+    for (const [name, spec] of Object.entries(schema.properties)) {
+      const field = spec.enum ? z.enum(spec.enum) : spec.type === "string" ? z.string() : spec.type === "array" && spec.items?.type === "string" ? z.array(z.string()) : null;
+      if (!field) throw new Error("Unsupported MCP schema type");
+      const described = spec.description ? field.describe(spec.description) : field;
+      shape[name] = schema.required?.includes(name) ? described : described.optional();
+    }
+    server.registerTool(tool.name, { description: tool.description, inputSchema: z.strictObject(shape) }, async (args) => await callMcpTool(request, env, ctx, tool.name, args) as { content: { type: "text"; text: string }[]; isError?: boolean });
+  }
+  const handler = createMcpHandler(() => server, { legacy: "stateless", maxRequestBodySize: 64 * 1024 });
+  const headers = new Headers(request.headers);
+  headers.delete("content-length");
+  const sdkRequest = new Request(request.url, { method: "POST", headers, body: JSON.stringify(payload) });
+  const response = await handler.fetch(sdkRequest);
+  const responseHeaders = new Headers(response.headers);
+  for (const [name, value] of Object.entries(baseHeaders(buildCorsHeaders(request, env)))) responseHeaders.set(name, value);
+  return new Response(response.body, { status: response.status, statusText: response.statusText, headers: responseHeaders });
 }
 
 async function appendWikiLog(
@@ -564,6 +865,9 @@ export default {
         const scope = url.pathname.startsWith("/api/auth/") ? "auth" : "api";
         if (request.method !== "OPTIONS" && await shouldLimit(ctx, env, request, scope)) {
           return apiJson(request, env, { error: "rate_limited" }, 429, { "retry-after": "60" });
+        }
+        if (url.pathname === "/api/mcp") {
+          return await handleMcp(request, env, url, ctx);
         }
         return await handleApi(request, env, url, ctx);
       }
