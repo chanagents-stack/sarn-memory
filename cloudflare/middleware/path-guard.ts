@@ -31,7 +31,7 @@ export function buildCorsHeaders(request: Request, env: Env): Record<string, str
     "access-control-allow-origin": origin,
     "access-control-allow-credentials": "true",
     "access-control-allow-methods": "GET, POST, PUT, DELETE, OPTIONS",
-    "access-control-allow-headers": "Content-Type, Authorization, X-Sarn-Agent-Id, If-Match",
+    "access-control-allow-headers": "Content-Type, Authorization, X-Sarn-Agent-Id, If-Match, MCP-Protocol-Version, Mcp-Method, Mcp-Name",
     "access-control-max-age": "86400",
     vary: "Origin",
   };
