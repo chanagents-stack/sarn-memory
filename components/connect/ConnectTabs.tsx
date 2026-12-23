@@ -30,18 +30,17 @@ const tabs: Tab[] = [
     kicker: "สำหรับ agent และสคริปต์",
     title: "ให้ agent อ่านและเขียนผ่าน Worker API",
     description:
-      "ทุกคำขอผ่าน Cloudflare Worker ซึ่งตรวจเซสชันก่อนแตะ R2 — agent เริ่มจาก index.md แล้วค่อยเจาะหน้าเฉพาะ เขียนกลับพร้อมอัปเดต log",
+      "Worker ตรวจคีย์และสิทธิ์ของ Agent ก่อนเข้าถึง R2 เก็บค่าคีย์ในระบบจัดการความลับของ Agent และอย่าใส่ใน Git",
     steps: [
-      "วาง AGENTS.md หรือ CLAUDE.md ไว้ที่ root ของโฟลเดอร์ wiki เพื่อบอก schema และ workflow",
-      "ให้ agent เรียก GET /api/wiki/index ก่อน แล้วค่อยเจาะหน้าเฉพาะเมื่อจำเป็น",
-      "เขียนกลับด้วย PUT /api/wiki/{path} พร้อมระบุแหล่งที่มาและ agent id",
-      "ตรวจผลใน log.md และหน้า index.md ทุกครั้งหลังเขียน",
+      "ให้ผู้ดูแลสร้างคีย์ตามสิทธิ์ที่ต้องใช้ แล้วเก็บค่าที่แสดงครั้งเดียว",
+      "ส่งคีย์แบบ Bearer และเรียก GET /api/auth/me เพื่อตรวจชื่อและสิทธิ์",
+      "คีย์อ่าน Wiki ใช้ GET ส่วนคีย์แก้ไขใช้ PUT ได้ด้วย คีย์นำเข้าใช้ POST /api/memory/ingest",
+      "เมื่อต้องเปลี่ยนคีย์ ให้ตรวจการเชื่อมต่อด้วยคีย์ใหม่ก่อนเพิกถอนคีย์เก่า",
     ],
-    codeLabel: "agent.env · ตัวอย่าง",
-    code: `# ตัวอย่างการตั้งค่าฝั่ง agent (ต้อง deploy Worker และเปิด R2 ก่อน)
-SARN_BASE_URL=https://sarn-memory.<subdomain>.workers.dev
-SARN_AGENT_ID=research-01
-SARN_AUTH=google-session
+    codeLabel: "ตัวอย่างเรียก API ผ่าน shell",
+    code: `# ตั้ง SARN_API_KEY ผ่านระบบจัดการความลับ
+curl -H "Authorization: Bearer $SARN_API_KEY" \\
+  https://sarn-memory.chan-agents.workers.dev/api/auth/me
 
 # endpoint ที่ Worker รองรับ
 GET  /api/wiki/index
@@ -49,8 +48,8 @@ GET  /api/wiki/concepts/llm-wiki.md
 PUT  /api/wiki/concepts/memory-layers.md
 POST /api/memory/ingest
 GET  /api/health`,
-    note: "endpoint เหล่านี้มีอยู่ใน Worker แล้ว — ต้อง deploy, เปิด R2 และตั้งค่า secrets ก่อนเรียกใช้งานจริง",
-    link: { href: "#auth", label: "ดูวิธีตรวจสิทธิ์ด้วย Google Auth" },
+    note: "คีย์ร่วมเดิมต้องส่ง X-Sarn-Agent-Id ด้วย สำหรับคีย์รายตัว หากส่งชื่อนี้ต้องตรงกับ Agent ที่ผูกไว้",
+    link: { href: "/connect/keys/", label: "จัดการ API Key" },
   },
   {
     id: "obsidian",

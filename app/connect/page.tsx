@@ -209,9 +209,8 @@ export default function ConnectPage() {
               <div className={s.gateNote}>
                 <Icon name="info" size={15} />
                 <span>
-                  สถานะปัจจุบัน: Worker ในโปรเจกต์พร้อมใช้งานทั้ง <code className={s.inlineCode}>/api/*</code>,
-                  Google OAuth + TOTP 2FA และ Wiki/A2A API แล้ว แต่ยังไม่ได้ deploy เข้าบัญชี Cloudflare
-                  และยังไม่ได้เปิด R2 จึงยังไม่มีการอ่านเขียนไฟล์จริง
+                  Worker ใช้ R2 เก็บไฟล์ Wiki และ D1 เก็บข้อมูลสิทธิ์กับค่าแฮชของคีย์ราย Agent
+                  การเขียนข้อมูลผ่าน API มีผลกับระบบจริง
                 </span>
               </div>
             </div>
@@ -226,8 +225,7 @@ export default function ConnectPage() {
               <span className="eyebrow">วิธีเชื่อมต่อ</span>
               <h2 id="setup-title">เลือกทางที่คุณอยากเริ่มก่อน</h2>
               <p>
-                ทั้งสามทางใช้ไฟล์และโครงสร้างชุดเดียวกัน — ตัวอย่างด้านล่างเป็นแนวทางตั้งค่าสำหรับ
-                การ deploy จริง ไม่ใช่การเชื่อมต่อที่เกิดขึ้นแล้วในเดโมนี้
+                เลือกวิธีเชื่อมต่อที่เหมาะกับเครื่องมือของคุณ แล้วตรวจสอบสิทธิ์ก่อนเขียนข้อมูล
               </p>
             </div>
           </Reveal>
@@ -335,7 +333,7 @@ export default function ConnectPage() {
                 <h2>ลองอ่าน Wiki เดโม หรือดูขั้นตอน Google Auth + 2FA ก่อนได้</h2>
                 <p>
                   เดโมทำงานในเบราว์เซอร์โดยไม่ต้องเข้าสู่ระบบ ส่วนแผง Google Auth ด้านบน
-                  จะเชื่อมกับ Worker จริงเมื่อ deploy และตั้งค่า OAuth + TOTP secrets ครบแล้ว
+                  เชื่อมกับ Worker เพื่อยืนยันตัวตนก่อนจัดการคีย์จริง
                 </p>
               </div>
               <div className={s.bottomActions}>
