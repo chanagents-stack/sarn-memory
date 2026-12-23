@@ -16,9 +16,10 @@
  */
 
 import type { Env, R2Bucket } from "./types";
-import { wikiGraph } from "./graph";
+import { graphFile, wikiGraph } from "./graph";
 import {
   buildCorsHeaders,
+  listEnv,
   normalizePrefix,
   parseAgentId,
   sanitizeRawFilename,
@@ -222,11 +223,30 @@ async function handleApi(request: Request, env: Env, url: URL, ctx: RateContext)
   const bucket = env.WIKI_BUCKET;
   const actorId = auth.actor;
 
-  if (url.pathname === "/api/graph") {
+  if (url.pathname === "/api/graph" || url.pathname === "/api/graph/page") {
     if (auth.role !== "human" || request.headers.has("Authorization")) {
       return apiJson(request, env, { error: "forbidden" }, 403);
     }
     if (request.method !== "GET") return apiJson(request, env, { error: "method_not_allowed" }, 405);
+    if (url.pathname === "/api/graph/page") {
+      const slug = url.searchParams.get("page");
+      if (!slug || slug.length > 200) return json({ error: "invalid_page" }, 400);
+      // System documents may include operator identities and internal instructions.
+      if ((slug === "log" || slug === "AGENTS") &&
+          !listEnv(env.KEY_ADMIN_EMAILS).some(email => email.toLowerCase() === actorId.toLowerCase())) {
+        return json({ error: "admin_required" }, 403);
+      }
+      const file = await graphFile(bucket, prefix, slug);
+      if (!file) return json({ error: "not_found" }, 404);
+      const maxBytes = 5 * 1024 * 1024;
+      if (file.size > maxBytes) return json({ error: "too_large" }, 413);
+      const body = await bucket.get(file.key);
+      if (!body) return json({ error: "not_found" }, 404);
+      if ((body.size ?? file.size) > maxBytes) return json({ error: "too_large" }, 413);
+      return json({ content: await body.text() }, 200, {
+        "cache-control": "private, no-store", "cross-origin-resource-policy": "same-origin",
+      });
+    }
     return apiJson(request, env, await wikiGraph(bucket, prefix));
   }
 

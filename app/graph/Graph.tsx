@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState, type PointerEvent } from "react";
 import Icon from "@/components/Icon";
+import Reader from "./Reader";
 import { sessionChanged, useSession } from "@/components/Session";
 import s from "./graph.module.css";
 
@@ -82,8 +83,9 @@ function Explorer({wiki,reload}: {wiki: Wiki; reload: () => void}) {
   const [points, setPoints] = useState(() => layout(wiki));
   const [camera, setCamera] = useState(initial);
   const [selected, select] = useState(Math.max(0,pages.indexOf("index")));
+  const [reading, setReading] = useState(false);
   const [query, setQuery] = useState("");
-  const drag = useRef<{id: number; node: number; start: Point; origin: Point} | null>(null);
+  const drag = useRef<{id: number; node: number; start: Point; origin: Point; moved: boolean} | null>(null);
   const incoming = edges.filter(([,b])=>b===selected).map(([a])=>a);
   const outgoing = edges.filter(([a])=>a===selected).map(([,b])=>b);
   const neighbors = new Set([...incoming,...outgoing,selected]);
@@ -92,6 +94,10 @@ function Explorer({wiki,reload}: {wiki: Wiki; reload: () => void}) {
   function focus(i: number) {
     select(i);
     setCamera(c=>({ ...c, x:(480-points[i].x)*c.scale, y:(350-points[i].y)*c.scale }));
+  }
+  function read(i: number) {
+    select(i);
+    setReading(true);
   }
   function zoom(factor: number) {
     setCamera(c=>{
@@ -107,19 +113,27 @@ function Explorer({wiki,reload}: {wiki: Wiki; reload: () => void}) {
     if (drag.current || e.button !== 0) return;
     const node = Number((e.target as Element).closest("[data-node]")?.getAttribute("data-node") ?? -1);
     if (node >= 0) select(node);
-    drag.current = {id:e.pointerId,node,start:position(e),origin:node<0?camera:points[node]};
+    drag.current = {id:e.pointerId,node,start:position(e),origin:node<0?camera:points[node],moved:false};
     e.currentTarget.setPointerCapture(e.pointerId);
   }
   function move(e: PointerEvent<SVGSVGElement>) {
     const d = drag.current;
     if (!d || d.id !== e.pointerId) return;
     const p = position(e), scale = d.node<0 ? 1 : camera.scale;
+    if (!d.moved && Math.hypot(p.x-d.start.x,p.y-d.start.y)<6) return;
+    d.moved = true;
     const next = {x:d.origin.x+(p.x-d.start.x)/scale,y:d.origin.y+(p.y-d.start.y)/scale};
     if (d.node<0) setCamera({...camera,...next});
     else setPoints(old=>old.map((v,i)=>i===d.node?next:v));
   }
+  function finish(e: PointerEvent<SVGSVGElement>) {
+    const d = drag.current;
+    if (!d || d.id !== e.pointerId) return;
+    drag.current = null;
+    if (d.node >= 0 && !d.moved) read(d.node);
+  }
   function row(i: number, full=false) {
-    return <button key={i} className={s.row} title={pages[i]} aria-pressed={i===selected} onClick={()=>focus(i)}>
+    return <button key={i} className={s.row} title={pages[i]} aria-pressed={i===selected} onClick={()=>{focus(i);read(i);}}>
       <Icon name={full?"link":"file"} size={15}/><span>{full?pages[i]:nameOf(pages[i])}</span>
     </button>;
   }
@@ -143,7 +157,7 @@ function Explorer({wiki,reload}: {wiki: Wiki; reload: () => void}) {
       </aside>
       <section className={s.map} aria-label="แผนผังความสัมพันธ์">
         <svg viewBox="0 0 960 700" onPointerDown={start} onPointerMove={move}
-          onLostPointerCapture={()=>{drag.current=null;}}>
+          onPointerUp={finish} onLostPointerCapture={()=>{drag.current=null;}}>
           <g transform={`translate(${480+camera.x} ${350+camera.y}) scale(${camera.scale}) translate(-480 -350)`}>
             {edges.map(([a,b])=><line key={a+"-"+b} x1={points[a].x} y1={points[a].y} x2={points[b].x} y2={points[b].y}
               stroke={a===selected||b===selected?"#ca8a68":"#c6cec6"} strokeWidth={1.5}/>)}
@@ -152,7 +166,7 @@ function Explorer({wiki,reload}: {wiki: Wiki; reload: () => void}) {
               const label=nameOf(pages[i]);
               return <g key={pages[i]} data-node={i} transform={`translate(${x} ${y})`} role="button"
                 aria-label={pages[i]} aria-pressed={active} tabIndex={0} onKeyDown={e=>{
-                  if (e.key==="Enter"||e.key===" ") { e.preventDefault(); focus(i); }
+                  if (e.key==="Enter"||e.key===" ") { e.preventDefault(); read(i); }
                 }} opacity={visible.includes(i)?1:.22}>
                 <title>{pages[i]}</title>
                 <circle r="19" fill={active?"#ffdecd":"transparent"}/>
@@ -168,15 +182,17 @@ function Explorer({wiki,reload}: {wiki: Wiki; reload: () => void}) {
           <button title="จัดกราฟใหม่" aria-label={`จัดกราฟใหม่ ขณะนี้ ${Math.round(camera.scale*100)}%`} onClick={()=>{setCamera(initial);setPoints(layout(wiki));}}>{Math.round(camera.scale*100)}%</button>
           <button aria-label="ขยาย" onClick={()=>zoom(1.25)}>+</button>
         </div>
-        <small>ลากจุดหรือพื้นที่ว่างเพื่อจัดมุมมอง</small>
+        <small>คลิกจุดเพื่ออ่าน · ลากเพื่อจัดมุมมอง</small>
       </section>
       <aside className={s.links} aria-live="polite">
         <small>หน้าที่เลือก</small><h2>{pages[selected]}</h2>
+        <button className={s.read} onClick={()=>read(selected)}><Icon name="book" size={16}/> อ่านเนื้อหา</button>
         <h3>อ้างถึงหน้านี้ <span>{incoming.length}</span></h3>
         {incoming.length?incoming.map(i=>row(i,true)):<p>ยังไม่มีหน้าอ้างถึง</p>}
         <h3>ลิงก์จากหน้านี้ <span>{outgoing.length}</span></h3>
         {outgoing.length?outgoing.map(i=>row(i,true)):<p>ไม่มีลิงก์ไปหน้าอื่น</p>}
       </aside>
     </div>
+    {reading && <Reader pages={pages} selected={selected} onSelect={select} onClose={()=>setReading(false)}/>}
   </main>;
 }

@@ -5,6 +5,7 @@ import styles from "./MarkdownView.module.css";
 
 type MarkdownViewProps = {
   content: string;
+  showTitle?: boolean;
   onWikiLink?: (target: string) => void;
 };
 
@@ -68,7 +69,7 @@ function isBlockStart(line: string) {
   );
 }
 
-export default function MarkdownView({ content, onWikiLink }: MarkdownViewProps) {
+export default function MarkdownView({ content, onWikiLink, showTitle = false }: MarkdownViewProps) {
   const lines = content.replace(/\r\n/g, "\n").split("\n");
   const blocks: ReactNode[] = [];
   let i = 0;
@@ -119,7 +120,9 @@ export default function MarkdownView({ content, onWikiLink }: MarkdownViewProps)
     }
 
     if (line.startsWith("# ")) {
-      // The page title is rendered by the workspace header, so skip the H1 line.
+      if (showTitle) blocks.push(
+        <h2 key={`title-${key++}`}>{renderInline(line.slice(2), onWikiLink)}</h2>,
+      );
       i += 1;
       continue;
     }
