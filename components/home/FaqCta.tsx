@@ -69,7 +69,7 @@ export function FaqSection() {
                   </span>
                 </summary>
                 <p className={s.faqA}>
-                  ได้สำหรับบัญชีที่ได้รับอนุญาต โดยต้องยืนยันตัวตนสองขั้นตอน <Link href="/connect/#auth">เข้าสู่ระบบ</Link>
+                  ได้สำหรับบัญชีที่ได้รับอนุญาต โดยต้องยืนยันตัวตนสองขั้นตอน <Link href="/connect/#auth">ดูบัญชีของฉัน</Link>
                 </p>
               </details>
 

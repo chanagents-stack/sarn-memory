@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { usePathname } from "next/navigation";
 import Brand from "./Brand";
+import { useSession } from "./Session";
 import Icon from "./Icon";
 import styles from "./SiteHeader.module.css";
 
@@ -27,6 +28,12 @@ function activeFor(href: string, current: string) {
 export default function SiteHeader() {
   const pathname = usePathname() ?? "/";
   const current = normalize(pathname);
+  const view = useSession();
+  const signed = view.kind === "signed-in";
+  const account = signed ? "บัญชีของฉัน" : view.kind === "two-factor" ? "ยืนยัน 2FA" :
+    view.kind === "loading" ? "…" : view.kind === "demo" ? "บัญชี" : "เข้าสู่ระบบ";
+  const graphLink = signed || view.kind === "demo";
+  const destination = graphLink ? "/graph/" : "/wiki/";
   const [open, setOpen] = useState(false);
 
   useEffect(() => {
@@ -69,10 +76,10 @@ export default function SiteHeader() {
               href="/connect/#auth"
               className={`${styles.login} ${current === "/login" ? styles.loginActive : ""}`}
             >
-              เข้าสู่ระบบ
+              {account}
             </a>
-            <a href="/wiki/" className={`btn btnPrimary btnSm ${styles.cta}`}>
-              เปิด Wiki
+            <a href={destination} className={`btn btnPrimary btnSm ${styles.cta}`}>
+              {graphLink ? "กราฟความรู้" : "เปิด Wiki"}
               <span className="btnArrow">
                 <Icon name="arrowRight" size={13} />
               </span>
@@ -109,13 +116,13 @@ export default function SiteHeader() {
                 className={styles.panelLink}
                 onClick={() => setOpen(false)}
               >
-                เข้าสู่ระบบด้วย Google
+                {account}
                 <Icon name="user" size={16} />
               </a>
             </div>
             <div className={styles.panelFoot}>
-              <a href="/wiki/" className="btn btnPrimary" onClick={() => setOpen(false)}>
-                เปิด Wiki เดโม
+              <a href={destination} className="btn btnPrimary" onClick={() => setOpen(false)}>
+                {graphLink ? "กราฟความรู้" : "เปิด Wiki เดโม"}
                 <Icon name="arrowRight" size={15} />
               </a>
               <p>การจัดการคีย์ต้องยืนยันตัวตนผู้ดูแลผ่าน Google และ TOTP</p>

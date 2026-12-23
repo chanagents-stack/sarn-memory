@@ -1,4 +1,5 @@
 import Brand from "./Brand";
+import { AccountLink } from "./Session";
 import Icon from "./Icon";
 import styles from "./SiteFooter.module.css";
 
@@ -29,7 +30,7 @@ export default function SiteFooter() {
               <a href="/">หน้าแรก</a>
               <a href="/wiki/">Wiki เดโม</a>
               <a href="/connect/">แนวคิดการทำงาน</a>
-              <a href="/login/">เข้าสู่ระบบด้วย Google</a>
+              <AccountLink><a href="/login/">บัญชีผู้ใช้</a></AccountLink>
             </div>
             <div className={styles.col}>
               <h3>แนวคิด</h3>

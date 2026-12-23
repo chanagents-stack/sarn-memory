@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import Icon from "@/components/Icon";
+import { useSession, sessionChanged } from "@/components/Session";
 import s from "./keys.module.css";
 
 const rights = { read: "อ่าน Wiki", edit: "อ่านและแก้ไข Wiki", ingest: "นำเข้าข้อมูล" };
@@ -19,6 +20,20 @@ const labels = { create: "สร้าง API Key", rotate: "ออกคีย�
 const date = (t: number) => new Date(t).toLocaleString("th-TH", { dateStyle: "short", timeStyle: "short" });
 
 export default function KeysPage() {
+  const session = useSession();
+  if (session.kind !== "signed-in") return <main className={s.page}>
+    <h1>จัดการ API Key</h1>
+    {session.kind === "loading" ? <p>กำลังตรวจสอบเซสชัน…</p> :
+      session.kind === "error" ? <button onClick={sessionChanged}>ตรวจสอบเซสชันอีกครั้ง</button> :
+      session.kind === "two-factor" ? <a className="btn btnPrimary" href="/connect/#auth">ยืนยัน 2FA ต่อ</a> :
+      <a className="btn btnPrimary" href="/api/auth/google?next=%2Fconnect%2Fkeys%2F">เข้าสู่ระบบผู้ดูแล</a>}
+  </main>;
+  return <KeyManager key={session.actor.id + session.expiresAt} />;
+}
+
+function KeyManager() {
+  const [writeUntil, setWriteUntil] = useState(0);
+  const [stepUp, setStepUp] = useState(false);
   const [keys, setKeys] = useState<Entry[]>([]);
   const [access, setAccess] = useState("loading");
   const [until, setUntil] = useState(0);
@@ -41,13 +56,15 @@ export default function KeysPage() {
         setKeys([]);
         return;
       }
-      const data: { keys: RecordKey[]; csrf: string; validUntil: number } = await res.json();
+      const data: { keys: RecordKey[]; csrf: string; validUntil: number; writeUntil: number } = await res.json();
       setKeys(data.keys.map(k => ({ ...k, scope: rights[k.scope], expiry: date(k.expires_at),
         last: k.last_used ? date(k.last_used) : "ยังไม่เคยใช้" })));
       csrf.current = data.csrf;
       setUntil(data.validUntil);
+      setWriteUntil(data.writeUntil);
       setNow(Date.now());
       setAccess("ready");
+      return true;
     } catch { setAccess("error"); }
   }
   useEffect(() => {
@@ -68,6 +85,7 @@ export default function KeysPage() {
   }, [until]);
 
   function open(mode: Action, entry?: Entry) {
+    setStepUp(Date.now() >= writeUntil);
     setAction(mode); setTarget(entry); setNotice("");
     dialog.current?.showModal();
   }
@@ -78,10 +96,28 @@ export default function KeysPage() {
     const data = new FormData(form);
     setBusy(true); setNotice("");
     try {
+      if (stepUp) {
+        const check = await fetch("/api/auth/2fa/verify", {
+          method: "POST", credentials: "same-origin", cache: "no-store",
+          headers: { "Content-Type": "application/json", "X-Sarn-Step-Up": "keys" },
+          body: JSON.stringify({ code: data.get("code") }),
+        });
+        const field = form.elements.namedItem("code");
+        if (field instanceof HTMLInputElement) field.value = "";
+        if (!check.ok) {
+          setNotice(check.status === 429 ? "กรุณารอก่อนลองใหม่" : "ยืนยันไม่สำเร็จ กรุณาใช้รหัสใหม่จากแอป");
+          return;
+        }
+        if (!await refresh()) return;
+        setStepUp(false);
+      }
       const res = await fetch(endpoint, { method: "POST", credentials: "same-origin", cache: "no-store",
         headers: { "Content-Type": "application/json", "X-Sarn-CSRF": csrf.current },
         body: JSON.stringify({ action, id: target?.id, agent: data.get("agent"), scope: data.get("scope"), days: Number(data.get("days")) }) });
-      if (res.status === 401 || res.status === 403) { dialog.current?.close(); return; }
+      if (res.status === 401 && (await res.json()).error === "step_up_required") {
+        setStepUp(true); setNotice("กรุณายืนยัน 2FA ก่อนเปลี่ยนแปลงคีย์"); return;
+      }
+      if (res.status === 401 || res.status === 403) { dialog.current?.close(); sessionChanged(); return; }
       if (!res.ok) {
         setNotice(res.status === 409 ? "สถานะคีย์เปลี่ยนไปแล้ว ปิดหน้าต่างเพื่อโหลดใหม่" :
           res.status === 400 ? "ตรวจสอบชื่อ Agent และสิทธิ์อีกครั้ง" : "ดำเนินการไม่สำเร็จ ปิดหน้าต่างเพื่อตรวจสอบสถานะ");
@@ -100,7 +136,7 @@ export default function KeysPage() {
       <p role="status">{access === "loading" ? "กำลังตรวจสอบสิทธิ์…" : access === "error" ? "โหลดรายการไม่ได้ กรุณาลองใหม่" :
         access === "denied" ? "บัญชีนี้ไม่มีสิทธิ์จัดการคีย์" : "กรุณายืนยันตัวตนด้วยบัญชีผู้ดูแล"}</p></div>
       {access === "error" ? <button onClick={() => void refresh()}>ลองอีกครั้ง</button> :
-        access !== "loading" && <a className="btn btnPrimary" href="/api/auth/google?next=%2Fconnect%2Fkeys%2F"><Icon name="lock"/> เข้าสู่ระบบผู้ดูแล</a>}
+        access !== "loading" && <a className="btn btnPrimary" href="/connect/#auth">ตรวจสอบบัญชี</a>}
     </div>
     <div className={s.banner}><Icon name="shield"/>ผู้ดูแลกำหนดและเพิกถอนสิทธิ์ของ Agent แต่ละตัวได้ที่นี่</div>
   </main>;
@@ -158,6 +194,9 @@ export default function KeysPage() {
         {action === "rotate" && <p>{target?.agent} · {target?.scope} <br/>คีย์เดิม {target?.id} ยังใช้ได้จนกว่าจะเพิกถอนหรือหมดอายุ</p>}
         {(action === "create" || action === "rotate") && <label>อายุคีย์<select name="days" defaultValue="30">{[7,30,90].map(n => <option key={n} value={n}>{n} วัน</option>)}</select></label>}
         {action === "revoke" && <p>Agent <b>{target?.agent}</b> จะใช้คีย์ <b>{target?.id}</b> ไม่ได้ทันที งานที่ยังใช้คีย์นี้อาจหยุดทำงาน</p>}
+        {stepUp && action !== "reveal" && <label>ยืนยันการเปลี่ยนแปลงด้วยรหัส 2FA
+          <input required name="code" inputMode="numeric" pattern="[0-9]{6}" maxLength={6} autoComplete="one-time-code" placeholder="รหัส 6 หลัก" />
+        </label>}
         {action === "reveal" && <>
           <p>คีย์จะแสดงครั้งเดียว เมื่อปิดหน้าต่างนี้จะดูค่าเดิมอีกไม่ได้</p>
           <input aria-label="คีย์" readOnly value={secret} onFocus={e => e.target.select()} />

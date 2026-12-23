@@ -1,6 +1,6 @@
 # การจัดการ API Key ของ SARN
 
-หน้า /connect/keys/ ใช้ GET และ POST /api/admin/keys กับ D1 ผ่าน KEY_DB ตาราง agent_keys สร้างด้วย cloudflare/agent-keys.sql รายชื่อผู้ดูแล KEY_ADMIN_EMAILS ต้องอยู่ในรายชื่อผู้ใช้ Google ที่อนุญาตด้วย ผู้ดูแลต้องยืนยัน TOTP ภายใน 15 นาที
+หน้า /connect/keys/ ใช้ GET และ POST /api/admin/keys กับ D1 ผ่าน KEY_DB ตาราง agent_keys สร้างด้วย cloudflare/agent-keys.sql รายชื่อผู้ดูแล KEY_ADMIN_EMAILS ต้องอยู่ในรายชื่อผู้ใช้ Google ที่อนุญาตด้วย ผู้ดูแลที่ผ่าน Google และ TOTP ดูรายการได้ตลอดเซสชัน 8 ชั่วโมง การสร้าง เปลี่ยน หรือเพิกถอนคีย์ต้องผ่าน TOTP ภายใน 15 นาที การยืนยันซ้ำไม่ต่ออายุเซสชันเดิม
 
 ## ขอบเขตสิทธิ์
 

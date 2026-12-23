@@ -33,9 +33,26 @@ async function fixture(extra = {}) {
     "X-Sarn-CSRF": csrf, ...headers }, "POST", data);
   const use = (secret, path = "/api/auth/me", method = "GET", data, agent = "demo") =>
     send(path, { Authorization: "Bearer " + secret, "X-Sarn-Agent-Id": agent }, method, data);
-  return { db, list, post, use, env, send };
+  return { db, list, post, use, env, send, cookie };
 }
 const create = { action: "create", agent: "demo", scope: "read", days: 7 };
+test("step-up verifies the code without extending the Google session", async () => {
+  const exp = Date.now()+1200000;
+  const { cookie, env, send } = await fixture({totp_at:Date.now()-910000, exp});
+  const { generateTotp } = require("../.wrangler/rate-test/security/crypto-totp.js");
+  const headers = {...cookie,Origin:origin,"X-Sarn-Step-Up":"keys","Content-Type":"application/json"};
+  const check = code => send("/api/auth/2fa/verify",headers,"POST",{code});
+  assert.equal((await send("/api/auth/2fa/verify",{...headers,Origin:"https://other.test"},"POST",{code:"123456"})).status,403);
+  assert.equal((await check("bad")).ok,false);
+  const response = await check(await generateTotp(env.TOTP_SECRET_BASE32));
+  assert.equal(response.status,200);
+  const Cookie = response.headers.get("Set-Cookie").split(";")[0];
+  const me = await (await send("/api/auth/me",{Cookie})).json();
+  assert.equal(me.expiresAt,exp);
+  const data = await (await send(endpoint,{Cookie})).json();
+  assert.ok(data.writeUntil > Date.now());
+  assert.equal((await send(endpoint,{...headers,Cookie,"X-Sarn-CSRF":data.csrf},"POST",create)).ok,true);
+});
 test("admin restricts sessions, agents, origins and CSRF", async () => {
   const { list, post, use, send, env } = await fixture();
   assert.equal((await list()).status, 200);
@@ -45,8 +62,20 @@ test("admin restricts sessions, agents, origins and CSRF", async () => {
   assert.equal((await post(create, { "X-Sarn-CSRF": "" })).status, 403);
   env.KEY_ADMIN_EMAILS = "";
   assert.equal((await list()).status, 403);
-  for (const change of [{totp_at: 0}, {mfa_verified: false}, {totp_at: Date.now()-910000}]) {
+  for (const change of [{totp_at: 0}, {mfa_verified: false}, {exp: Date.now()-1000}]) {
     assert.equal((await (await fixture(change)).list()).status, 401);
+  }
+});
+test("older admin sessions can read metadata but require fresh MFA for changes", async () => {
+  const exp = Date.now()+1200000;
+  const { list, post } = await fixture({totp_at: Date.now()-910000, exp});
+  const data = await (await list()).json();
+  assert.equal(data.validUntil, exp);
+  assert.ok(data.writeUntil < Date.now());
+  for (const action of ["create","rotate","revoke"]) {
+    const res = await post({...create, action});
+    assert.equal(res.status, 401);
+    assert.equal((await res.json()).error, "step_up_required");
   }
 });
 test("create, scope, rotate, revoke and expire without exposing material", async () => {
