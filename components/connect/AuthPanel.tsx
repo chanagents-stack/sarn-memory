@@ -3,31 +3,15 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import Icon from "../Icon";
 import a from "./AuthPanel.module.css";
-
-type Actor = {
-  id: string;
-  role: string;
-  name?: string | null;
-  picture?: string | null;
-};
+import { useSession, sessionChanged } from "../Session";
 
 type MeResponse = {
   ok?: boolean;
-  authenticated?: boolean;
-  mfa_required?: boolean;
-  mfa_verified?: boolean;
-  actor?: Actor;
   redirect?: string;
   error?: string;
   message?: string;
   attempts_remaining?: number;
 };
-
-type ViewState =
-  | { kind: "loading" }
-  | { kind: "signed-out" }
-  | { kind: "two-factor"; email: string; name?: string | null }
-  | { kind: "signed-in"; actor: Actor; redirect?: string };
 
 const ERROR_LABELS: Record<string, string> = {
   oauth_denied: "คุณยกเลิกการเข้าสู่ระบบ หรือ Google ปฏิเสธคำขอ",
@@ -45,7 +29,7 @@ function authErrorMessage(reason: string | null): string {
 }
 
 export default function AuthPanel() {
-  const [view, setView] = useState<ViewState>({ kind: "loading" });
+  const view = useSession();
   const [queryMessage, setQueryMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [code, setCode] = useState("");
@@ -59,45 +43,6 @@ export default function AuthPanel() {
       setQueryMessage(authErrorMessage(params.get("reason")));
     }
 
-    let cancelled = false;
-    async function loadSession() {
-      try {
-        const res = await fetch("/api/auth/me", {
-          credentials: "include",
-          cache: "no-store",
-          headers: { Accept: "application/json" },
-        });
-        const data = (await res.json().catch(() => null)) as MeResponse | null;
-        if (cancelled) return;
-        if (res.ok && data?.authenticated) {
-          if (data.mfa_required) {
-            setView({
-              kind: "two-factor",
-              email: data.actor?.id || "",
-              name: data.actor?.name ?? null,
-            });
-          } else {
-            setView({
-              kind: "signed-in",
-              actor: data.actor || { id: "", role: "human" },
-              redirect: typeof data.redirect === "string" ? data.redirect : undefined,
-            });
-          }
-          return;
-        }
-        setView({ kind: "signed-out" });
-      } catch {
-        if (cancelled) return;
-        setView({ kind: "signed-out" });
-        setQueryMessage(
-          "เชื่อมต่อระบบไม่ได้ กรุณาลองใหม่อีกครั้ง",
-        );
-      }
-    }
-    void loadSession();
-    return () => {
-      cancelled = true;
-    };
   }, []);
 
   useEffect(() => {
@@ -147,8 +92,9 @@ export default function AuthPanel() {
         !data.redirect.startsWith("//") &&
         !data.redirect.includes("\\")
           ? data.redirect
-          : "/connect/";
-      window.location.assign(redirect);
+          : "/graph/";
+      sessionChanged();
+      window.location.replace(redirect === "/connect/" ? "/graph/" : redirect);
     } catch {
       setError("เชื่อมต่อระบบไม่ได้ กรุณาลองใหม่อีกครั้ง");
     } finally {
@@ -161,24 +107,24 @@ export default function AuthPanel() {
     setLoggingOut(true);
     setError(null);
     try {
-      await fetch("/api/auth/logout", {
+      const response = await fetch("/api/auth/logout", {
         method: "POST",
         credentials: "include",
         headers: { Accept: "application/json" },
       });
-    } catch {
-      // Even if the request fails, return the panel to the signed-out view.
-    } finally {
-      setLoggingOut(false);
+      if (!response.ok) throw new Error();
       setCode("");
       setQueryMessage(null);
-      setView({ kind: "signed-out" });
-      if (typeof window !== "undefined") {
-        window.history.replaceState({}, "", "/connect/");
-      }
+      window.history.replaceState({}, "", "/connect/");
+      sessionChanged();
+    } catch {
+      setError("ออกจากระบบไม่สำเร็จ กรุณาลองใหม่");
+    } finally {
+      setLoggingOut(false);
     }
   }
 
+  if (view.kind === "error") return <button onClick={sessionChanged}>ตรวจสอบเซสชันอีกครั้ง</button>;
   if (view.kind === "loading") {
     return (
       <div className={a.loading} role="status" aria-live="polite">
@@ -264,14 +210,8 @@ export default function AuthPanel() {
   if (view.kind === "signed-in") {
     const displayName = view.actor.name || view.actor.id || "ผู้ใช้ SARN";
     const initial = displayName.trim().charAt(0).toUpperCase() || "S";
-    const nextHref =
-      view.redirect && view.redirect !== "/connect/" && view.redirect !== "/connect"
-        ? view.redirect
-        : "/wiki/";
-    const nextLabel =
-      view.redirect && view.redirect !== "/connect/" && view.redirect !== "/connect"
-        ? "ไปหน้าที่ตั้งใจไว้"
-        : "เปิด Wiki เดโม";
+    const nextHref = "/graph/";
+    const nextLabel = "เปิดกราฟความรู้";
 
     return (
       <div className={a.body}>
@@ -335,7 +275,7 @@ export default function AuthPanel() {
       )}
       <a
         className={a.googleBtn}
-        href="/api/auth/google?next=%2Fconnect%2F"
+        href="/api/auth/google?next=%2Fgraph%2F"
         onClick={() => setQueryMessage(null)}
       >
         <Icon name="google" size={19} />

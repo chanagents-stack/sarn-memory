@@ -16,6 +16,7 @@
  */
 
 import type { Env, R2Bucket } from "./types";
+import { wikiGraph } from "./graph";
 import {
   buildCorsHeaders,
   normalizePrefix,
@@ -220,6 +221,14 @@ async function handleApi(request: Request, env: Env, url: URL, ctx: RateContext)
   if (auth.role === "agent") await shouldLimit(ctx, env, request, "agent");
   const bucket = env.WIKI_BUCKET;
   const actorId = auth.actor;
+
+  if (url.pathname === "/api/graph") {
+    if (auth.role !== "human" || request.headers.has("Authorization")) {
+      return apiJson(request, env, { error: "forbidden" }, 403);
+    }
+    if (request.method !== "GET") return apiJson(request, env, { error: "method_not_allowed" }, 405);
+    return apiJson(request, env, await wikiGraph(bucket, prefix));
+  }
 
   // --- Shared Wiki Memory ---
 

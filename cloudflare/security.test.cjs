@@ -44,6 +44,30 @@ function fixture() {
   return { env, calls, send };
 }
 
+test("only signed-in humans can view the read-only wiki graph", async () => {
+  const {env, send, calls} = fixture();
+  const auth = async verified => ({ Cookie: "sarn_session=" + await signToken({
+    sub: env.ALLOWED_EMAILS, google_sub: "human", exp: Date.now()+60000, mfa_verified: verified
+  }, env.SESSION_SECRET) });
+  const signed = await auth(true);
+  assert.equal((await send("/api/graph","GET",{})).status,401);
+  assert.equal((await send("/api/graph","GET",await auth(false))).ok,false);
+  assert.equal((await send("/api/graph")).status,403);
+  assert.equal((await send("/api/graph","POST",{...signed, Origin:base})).status,405);
+  assert.deepEqual(calls, []);
+  env.WIKI_BUCKET.list = async ({prefix}) => ({objects: [
+    "index.md","notes/test.md","inbox/team.md","agents/a.md",".private.md","_write/a.md","raw/a.md","other.txt","log.md"
+  ].map(path => ({key:prefix+path,size:100}))});
+  env.WIKI_BUCKET.get = async key => {
+    calls.push(key);
+    return {text:async()=>key.endsWith("index.md") ? "private body [[notes/test.md#abc|link]] [[test]] [[inbox/team]]" : "[[index]]"};
+  };
+  const res = await send("/api/graph","GET",signed);
+  assert.match(res.headers.get("cache-control"), /no-store/);
+  assert.deepEqual(await res.json(),{pages:["index","notes/test","log"],edges:[[0,1],[1,0],[2,0]],partial:false});
+  assert.equal(calls.length,3);
+});
+
 test("public requests cannot read or write production files", async () => {
   const { send, calls } = fixture();
   for (const [method, path] of [["GET", "/api/wiki/index"], ["GET", "/api/wiki/test.md"],
@@ -63,6 +87,7 @@ test("simulator is static even for authenticated visitors", async () => {
   assert.equal(await (await send("/wiki/", "GET", headers)).text(), "static");
   assert.equal((await send("/wiki/test.md", "PUT", headers, "demo")).status, 405);
   assert.equal((await send("/api/wiki/index", "GET", headers)).status, 403);
+  assert.equal((await send("/api/graph", "GET", headers)).status, 403);
   assert.equal((await send("/api/wiki/test.md", "PUT", headers, '{"content":"demo"}')).status, 403);
   assert.equal((await send("/api/memory/ingest", "POST", headers)).status, 403);
   assert.deepEqual(calls, []);

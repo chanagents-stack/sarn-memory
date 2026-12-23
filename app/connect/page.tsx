@@ -28,7 +28,7 @@ export default function ConnectPage() {
               <p>เมื่อ Agent ตัวหนึ่งค้นพบคำตอบ ทีมเก็บข้อสรุปและที่มาไว้ใน Wiki เพื่อให้อีกคนเริ่มงานต่อได้โดยไม่ต้องอ่านบทสนทนาทั้งหมด</p>
               <div className={s.heroActions}>
                 <a href="/wiki/" className="btn btnPrimary">ลองใช้ Wiki เดโม</a>
-                <a href="#auth" className="btn btnGhost">เข้าสู่ระบบ</a>
+                <a href="#auth" className="btn btnGhost">บัญชีของฉัน</a>
               </div>
             </div>
             <div className={s.blueprint} aria-label="บทบาทในคลังความรู้">

@@ -465,7 +465,7 @@ async function handleGoogleCallback(request: Request, env: Env, url: URL): Promi
     exp: now + ttlSeconds * 1000,
   };
   const sessionToken = await signToken(session, env.SESSION_SECRET);
-  const target = requires2fa ? "/connect/?auth=2fa_required" : next;
+  const target = requires2fa ? "/connect/?auth=2fa_required#auth" : next;
   const headers = new Headers(baseHeaders({ location: target }));
   headers.append(
     "set-cookie",
@@ -510,6 +510,7 @@ async function handleAuthMe(request: Request, env: Env): Promise<Response> {
     ok: true,
     authenticated: true,
     mfa_required: mfaRequired,
+    expiresAt: session.exp,
     mfa_verified: !mfaRequired,
     actor: {
       id: session.sub,
@@ -539,7 +540,13 @@ async function handleTwoFactorVerify(request: Request, env: Env): Promise<Respon
       401,
     );
   }
-  if (session.mfa_verified) {
+  const stepUp = request.headers.get("X-Sarn-Step-Up") === "keys";
+  if (stepUp && (!session.mfa_verified || !session.google_sub || !session.totp_at ||
+      request.headers.get("Origin") !== new URL(request.url).origin ||
+      !listEnv(env.KEY_ADMIN_EMAILS).some(a => a.toLowerCase() === session.sub.toLowerCase()))) {
+    return jsonFor(request, env, { error: "admin_required" }, 403);
+  }
+  if (session.mfa_verified && !stepUp) {
     return jsonFor(request, env, {
       ok: true,
       mfa_verified: true,
@@ -665,8 +672,8 @@ async function handleTwoFactorVerify(request: Request, env: Env): Promise<Respon
     ...session,
     totp_at: now,
     mfa_verified: true,
-    iat: now,
-    exp: now + SESSION_TTL_SECONDS * 1000,
+    iat: stepUp ? session.iat : now,
+    exp: stepUp ? session.exp : now + SESSION_TTL_SECONDS * 1000,
   };
   const token = await signToken(fullSession, env.SESSION_SECRET);
   return jsonFor(
@@ -678,7 +685,7 @@ async function handleTwoFactorVerify(request: Request, env: Env): Promise<Respon
       "set-cookie": buildCookie(
         SESSION_COOKIE,
         token,
-        SESSION_TTL_SECONDS,
+        Math.floor((fullSession.exp - now) / 1000),
         isSecureRequest(request),
       ),
     },

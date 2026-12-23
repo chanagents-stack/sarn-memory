@@ -9,6 +9,7 @@ export interface Fetcher {
 }
 
 export interface R2ObjectBody {
+  size?: number;
   text(): Promise<string>;
   etag: string;
   httpEtag?: string;
@@ -24,6 +25,7 @@ export interface R2Bucket {
   put(key: string, value: string): Promise<R2Object | null>;
   delete(key: string): Promise<void>;
   list(options?: { prefix?: string; limit?: number }): Promise<{
+    truncated?: boolean;
     objects: Array<{ key: string; size: number; uploaded: Date }>;
   }>;
 }

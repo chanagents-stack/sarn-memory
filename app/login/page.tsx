@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { AccountLink } from "@/components/Session";
 import Link from "next/link";
 import Brand from "@/components/Brand";
 import Icon from "@/components/Icon";
@@ -27,15 +28,15 @@ export default function LoginPage() {
               <span className="tag tagOk">Google OAuth + TOTP 2FA</span>
             </div>
 
-            <h1 id="login-title">เข้าสู่ระบบ SARN</h1>
+            <h1 id="login-title">บัญชี SARN</h1>
             <p className={s.lead}>
               บัญชีที่ได้รับอนุญาตเข้าสู่พื้นที่ของทีมได้ด้วย Google และการยืนยันตัวตนสองขั้นตอน
             </p>
 
-            <Link href="/connect/#auth" className={s.googleBtn}>
+            <AccountLink><Link href="/connect/#auth" className={s.googleBtn}>
               <Icon name="google" size={20} />
               ไปที่แบบฟอร์มเข้าสู่ระบบ
-            </Link>
+            </Link></AccountLink>
 
             <div className={s.divider}>หรือ</div>
             <a href="/wiki/" className={s.guestLink}>

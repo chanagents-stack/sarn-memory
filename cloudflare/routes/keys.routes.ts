@@ -55,8 +55,12 @@ export async function manageKeys(req: Request, env: Env, session: SessionPayload
     return reply({ error: "admin_required" }, 403);
   }
   const now = Date.now();
-  if (!session.mfa_verified || !session.totp_at || session.totp_at > now || now - session.totp_at > 900000) {
+  if (!session.mfa_verified || !session.totp_at || session.totp_at > now) {
     return reply({ error: "reauthenticate" }, 401);
+  }
+  const writeUntil = Math.min(session.exp, session.totp_at + 900000);
+  if (req.method === "POST" && now >= writeUntil) {
+    return reply({ error: "step_up_required" }, 401);
   }
   const db = env.KEY_DB;
   if (!db) return reply({ error: "database_unavailable" }, 503);
@@ -64,7 +68,7 @@ export async function manageKeys(req: Request, env: Env, session: SessionPayload
   try {
     if (req.method === "GET") {
       const { results } = await db.prepare("SELECT " + fields + " FROM agent_keys ORDER BY created_at DESC").all<Row>();
-      return reply({ keys: results, csrf, validUntil: session.totp_at + 900000 });
+      return reply({ keys: results, csrf, validUntil: session.exp, writeUntil });
     }
     if (req.method !== "POST") return reply({ error: "method_not_allowed" }, 405);
     if (req.headers.get("Origin") !== new URL(req.url).origin ||
