@@ -95,14 +95,14 @@ export default function KeysPage() {
   }
 
   if (access !== "ready") return <main className={s.page}>
-    <nav><Link href="/connect/">เชื่อมต่อ</Link> / API Keys</nav>
+    <nav><Link href="/connect/">แนวคิดการทำงาน</Link> / API Keys</nav>
     <div className={s.heading}><div><h1>จัดการ API Key</h1>
       <p role="status">{access === "loading" ? "กำลังตรวจสอบสิทธิ์…" : access === "error" ? "โหลดรายการไม่ได้ กรุณาลองใหม่" :
-        access === "denied" ? "บัญชีนี้ไม่มีสิทธิ์จัดการคีย์" : "เฉพาะผู้ดูแลที่ยืนยันผ่าน Google และ TOTP ภายใน 15 นาที"}</p></div>
+        access === "denied" ? "บัญชีนี้ไม่มีสิทธิ์จัดการคีย์" : "กรุณายืนยันตัวตนด้วยบัญชีผู้ดูแล"}</p></div>
       {access === "error" ? <button onClick={() => void refresh()}>ลองอีกครั้ง</button> :
         access !== "loading" && <a className="btn btnPrimary" href="/api/auth/google?next=%2Fconnect%2Fkeys%2F"><Icon name="lock"/> เข้าสู่ระบบผู้ดูแล</a>}
     </div>
-    <div className={s.banner}><Icon name="shield"/>สร้างคีย์ราย Agent กำหนดสิทธิ์ เปลี่ยนและเพิกถอนคีย์ได้ที่นี่ คีย์ร่วมเดิมยังใช้ได้</div>
+    <div className={s.banner}><Icon name="shield"/>ผู้ดูแลกำหนดและเพิกถอนสิทธิ์ของ Agent แต่ละตัวได้ที่นี่</div>
   </main>;
 
   const status = (k: Entry) => k.revoked_at ? 2 : k.expires_at <= now ? 3 : 1;
@@ -116,7 +116,7 @@ export default function KeysPage() {
   ]).sort((a,b) => b.at - a.at).map(e => date(e.at) + " · " + e.text);
 
   return <main className={s.page}>
-    <nav aria-label="ตำแหน่งหน้า"><Link href="/connect/">เชื่อมต่อ</Link> / API Keys</nav>
+    <nav aria-label="ตำแหน่งหน้า"><Link href="/connect/">แนวคิดการทำงาน</Link> / API Keys</nav>
     <div className={s.heading}>
       <div><h1>จัดการ API Key</h1><p>กำหนดว่าแต่ละ Agent เข้าถึงข้อมูลอะไรได้บ้าง</p></div>
       <button className={s.primary} onClick={() => open("create")}><Icon name="plus" /> สร้าง API Key</button>

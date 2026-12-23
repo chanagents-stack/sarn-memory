@@ -7,15 +7,8 @@ import s from "./login.module.css";
 export const metadata: Metadata = {
   title: "เข้าสู่ระบบด้วย Google",
   description:
-    "เข้าสู่ระบบ SARN ด้วย Google OAuth + TOTP 2FA ผ่าน Worker — แผงล็อกอินจริงอยู่ที่หน้าเชื่อมต่อ",
+    "เข้าสู่ระบบ SARN สำหรับบัญชีที่ได้รับอนุญาต",
 };
-
-const checklist = [
-  "สร้าง OAuth 2.0 Client ID ใน Google Cloud Console สำหรับ Web application",
-  "ลงทะเบียน Authorized redirect URI เป็น https://<worker-domain>/api/auth/google/callback",
-  "ตั้งค่า GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, GOOGLE_REDIRECT_URI และ SESSION_SECRET บน Cloudflare Worker",
-  "กำหนด ALLOWED_EMAILS และ TOTP_SECRET_BASE32 (base32) สำหรับ Google Authenticator",
-];
 
 export default function LoginPage() {
   return (
@@ -36,22 +29,13 @@ export default function LoginPage() {
 
             <h1 id="login-title">เข้าสู่ระบบ SARN</h1>
             <p className={s.lead}>
-              ใช้บัญชี Google เพื่ออ่านและเขียน memory ในวิกิของคุณ
-              แล้วยืนยันตัวตนขั้นที่สองด้วยรหัส TOTP 6 หลักจากแอป Authenticator
-              โดย SARN ไม่เก็บรหัสผ่านของผู้ใช้
+              บัญชีที่ได้รับอนุญาตเข้าสู่พื้นที่ของทีมได้ด้วย Google และการยืนยันตัวตนสองขั้นตอน
             </p>
 
             <Link href="/connect/#auth" className={s.googleBtn}>
               <Icon name="google" size={20} />
               ไปที่แบบฟอร์มเข้าสู่ระบบ
             </Link>
-            <p className={s.googleNote}>
-              <Icon name="info" size={15} />
-              <span>
-                แผงล็อกอินจริงอยู่ในหน้า <Link href="/connect/#auth">เชื่อมต่อ → Google Auth</Link>{" "}
-                และจะเรียก <code>/api/auth/google</code> บน Worker ที่ deploy แล้ว
-              </span>
-            </p>
 
             <div className={s.divider}>หรือ</div>
             <a href="/wiki/" className={s.guestLink}>
@@ -60,56 +44,15 @@ export default function LoginPage() {
             </a>
 
             <p className={s.privacy}>
-              เมื่อเปิดใช้จริง ระบบจะขอเฉพาะข้อมูลพื้นฐานจาก Google (อีเมลและชื่อที่แสดง)
-              แล้วออกเซสชันผ่าน HttpOnly cookie เท่านั้น
+              SARN ไม่เก็บรหัสผ่าน Google ของคุณ
             </p>
           </section>
 
-          <aside className={s.planPanel} aria-label="สิ่งที่ต้องตั้งค่าก่อนเปิดใช้ Google Auth">
-            <div className={s.planHead}>
-              <span>Google Auth · แผนติดตั้ง</span>
-              <b>ในโค้ด</b>
-            </div>
-            <h2>กว่าจะกดปุ่มนี้ได้จริง ต้องมีอะไรบ้าง</h2>
-            <p>
-              Worker รองรับ Google OAuth 2.0 PKCE, session cookie ที่ลงนามด้วย HMAC
-              และ TOTP 2FA (RFC 6238) แล้ว — สิ่งที่เหลือคือ deploy Worker
-              และตั้งค่า secrets กับ redirect URI ให้ครบ
-            </p>
-
-            <ul className={s.planList}>
-              {checklist.map((item) => (
-                <li key={item}>
-                  <Icon name="check" size={14} />
-                  <span>{item}</span>
-                </li>
-              ))}
-            </ul>
-
-            <div className={s.codeBlock}>
-              <div>
-                <span className={s.codeKey}>GOOGLE_CLIENT_ID</span>=<span className={s.codeVal}>&lt;oauth-client-id&gt;</span>
-              </div>
-              <div>
-                <span className={s.codeKey}>GOOGLE_CLIENT_SECRET</span>=<span className={s.codeVal}>&lt;secret&gt;</span>
-              </div>
-              <div>
-                <span className={s.codeKey}>GOOGLE_REDIRECT_URI</span>=<span className={s.codeVal}>https://&lt;worker-domain&gt;/api/auth/google/callback</span>
-              </div>
-              <div>
-                <span className={s.codeKey}>SESSION_SECRET</span>=<span className={s.codeVal}>&lt;random-32-bytes&gt;</span>
-              </div>
-              <div>
-                <span className={s.codeKey}>ALLOWED_EMAILS</span>=<span className={s.codeVal}>you@example.com</span>
-              </div>
-              <div>
-                <span className={s.codeKey}>TOTP_SECRET_BASE32</span>=<span className={s.codeVal}>&lt;base32-secret&gt;</span>
-              </div>
-            </div>
-
-            <p className={s.planFoot}>
-              ดูลำดับการทำงานทั้งหมดได้ที่ <Link href="/connect/#auth">หน้าเชื่อมต่อ → Google Auth</Link>
-            </p>
+          <aside className={s.planPanel} aria-label="สิทธิ์การใช้งาน">
+            <div className={s.planHead}><span>พื้นที่ของทีม</span></div>
+            <h2>แยกคลังจริงจากพื้นที่ทดลอง</h2>
+            <p>ทีมกำหนดสิทธิ์ให้แต่ละ Agent ตามหน้าที่ ส่วนผู้เยี่ยมชมทดลองเขียน Wiki ได้ด้วยข้อมูลตัวอย่าง</p>
+            <p className={s.planFoot}><Link href="/connect/">ดูแนวคิดการทำงาน →</Link></p>
           </aside>
         </div>
       </div>

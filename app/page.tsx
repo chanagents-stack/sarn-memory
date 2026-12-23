@@ -11,7 +11,7 @@ import s from "./home.module.css";
 export const metadata: Metadata = {
   title: "SARN — ความจำของ agent ข้ามทุกเซสชัน",
   description:
-    "SARN คือ LLM Wiki สำหรับให้ agent อ่านและเขียนความจำเป็น Markdown เก็บบน Cloudflare R2 และเปิดดูผ่านเว็บกับ Obsidian",
+        "SARN คือคลังความรู้ร่วมกันของทีมและ Agent ทดลองใช้ Wiki ด้วยข้อมูลจำลองได้ในเบราว์เซอร์",
 };
 
 const stackItems = [
@@ -75,9 +75,7 @@ export default function HomePage() {
             ข้ามทุกเซสชัน
           </h1>
           <p className={s.lede}>
-            <strong>SARN</strong> คือ LLM Wiki กลางที่ให้ agent อ่านและเขียน memory เป็น
-            Markdown ที่เชื่อมโยงกัน — เก็บไว้บน Cloudflare R2 ผ่าน Worker
-            และเปิดดูได้ทั้งบนเว็บและ Obsidian
+            <strong>SARN</strong> คือ Wiki ที่ให้ Agent สรุปสิ่งที่เรียนรู้เป็นหน้า Markdown เชื่อมโยงกับข้อมูลเดิม เพื่อให้ทีมกลับมาทำงานต่อได้ในเซสชันถัดไป
           </p>
 
           <div className={s.actions}>
@@ -88,15 +86,15 @@ export default function HomePage() {
               </span>
             </a>
             <Link href="/connect/" className="btn btnGhost">
-              ดูวิธีเชื่อม agent
+              ดูแนวคิดการทำงาน
             </Link>
           </div>
           <div className={s.micro}>
             <span className={s.microBold}>Markdown ล้วน</span>
             <span className={s.microSep}>·</span>
-            <span className={s.microBold}>Google OAuth + TOTP 2FA</span>
+            <span className={s.microBold}>ยืนยันตัวตนสองขั้นตอน</span>
             <span className={s.microSep}>·</span>
-            <span className={s.microBold}>เก็บจริงบน R2 เมื่อ deploy</span>
+            <span className={s.microBold}>กำหนดสิทธิ์ราย Agent</span>
           </div>
         </div>
 

@@ -31,19 +31,12 @@ type ViewState =
 
 const ERROR_LABELS: Record<string, string> = {
   oauth_denied: "คุณยกเลิกการเข้าสู่ระบบ หรือ Google ปฏิเสธคำขอ",
-  email_not_allowed: "บัญชี Google นี้ไม่อยู่ในรายการอีเมลที่อนุญาต (ALLOWED_EMAILS)",
+  email_not_allowed: "บัญชีนี้ไม่ได้รับสิทธิ์เข้าใช้งาน",
   email_not_verified: "อีเมลของบัญชี Google นี้ยังไม่ผ่านการยืนยัน",
   oauth_state_mismatch: "เซสชันล็อกอินหมดอายุหรือไม่ถูกต้อง กรุณาลองใหม่",
   oauth_state_missing: "ไม่พบข้อมูลล็อกอินเดิม กรุณาลองใหม่",
   invalid_callback: "Google ส่งข้อมูลกลับมาไม่ครบ กรุณาลองใหม่",
-  oauth_token_exchange_failed: "แลก token กับ Google ไม่สำเร็จ กรุณาลองใหม่",
-  oauth_invalid_id_token: "Google ID token ไม่ถูกต้อง",
-  oauth_invalid_audience: "Google Client ID ไม่ตรงกับ Worker",
-  oauth_invalid_issuer: "ผู้ออก Google token ไม่ถูกต้อง",
-  oauth_token_expired: "Google token หมดอายุ กรุณาลองใหม่",
-  oauth_missing_id_token: "Google ไม่ได้ส่ง ID token กลับมา",
-  totp_misconfigured: "TOTP_SECRET_BASE32 ใน Worker ไม่ถูกต้อง",
-  oauth_redirect_uri_invalid: "GOOGLE_REDIRECT_URI ใน Worker ไม่ถูกต้อง ต้องเป็น https หรือ localhost",
+  oauth_token_expired: "การยืนยันตัวตนหมดอายุ กรุณาลองใหม่",
 };
 
 function authErrorMessage(reason: string | null): string {
@@ -97,7 +90,7 @@ export default function AuthPanel() {
         if (cancelled) return;
         setView({ kind: "signed-out" });
         setQueryMessage(
-          "เชื่อมต่อ Worker ไม่ได้ — เปิดหน้านี้ผ่าน Worker URL หรือรัน wrangler dev เพื่อใช้งานล็อกอินจริง",
+          "เชื่อมต่อระบบไม่ได้ กรุณาลองใหม่อีกครั้ง",
         );
       }
     }
@@ -157,7 +150,7 @@ export default function AuthPanel() {
           : "/connect/";
       window.location.assign(redirect);
     } catch {
-      setError("เชื่อมต่อ Worker ไม่ได้ กรุณาลองใหม่อีกครั้ง");
+      setError("เชื่อมต่อระบบไม่ได้ กรุณาลองใหม่อีกครั้ง");
     } finally {
       setSubmitting(false);
     }
@@ -319,7 +312,7 @@ export default function AuthPanel() {
           </p>
         )}
         <p className={a.hint}>
-          เซสชันถูกเก็บใน HttpOnly cookie และจะหมดอายุภายใน 8 ชั่วโมง
+          ออกจากระบบเมื่อใช้งานเสร็จ โดยเฉพาะเมื่อใช้เครื่องร่วมกับผู้อื่น
         </p>
       </div>
     );
@@ -328,12 +321,11 @@ export default function AuthPanel() {
   return (
     <div className={a.body}>
       <span className={a.badge}>
-        <Icon name="lock" size={12} /> Google OAuth + TOTP 2FA
+        <Icon name="lock" size={12} /> ยืนยันตัวตนสองขั้นตอน
       </span>
       <h3 className={a.title}>เข้าสู่ระบบ SARN</h3>
       <p className={a.lead}>
-        ใช้บัญชี Google เพื่ออ่านและเขียน memory ในวิกิของคุณ
-        หาก Worker เปิดใช้ TOTP 2FA จะมีขั้นตอนกรอกรหัส 6 หลักจากแอป Authenticator
+        ใช้บัญชี Google ที่ได้รับอนุญาตจากทีม
       </p>
       {queryMessage && (
         <p className={a.notice} role="alert">
@@ -350,15 +342,8 @@ export default function AuthPanel() {
         ดำเนินการต่อด้วย Google
       </a>
       <p className={a.hint}>
-        Worker ตรวจ ID token และรายการอีเมลที่อนุญาตก่อนออก session cookie
+        SARN ไม่เก็บรหัสผ่าน Google ของคุณ
       </p>
-      <div className={a.flow} aria-hidden="true">
-        <span>Google OAuth + PKCE</span>
-        <i>→</i>
-        <span>6-digit TOTP</span>
-        <i>→</i>
-        <span>HttpOnly session</span>
-      </div>
     </div>
   );
 }
