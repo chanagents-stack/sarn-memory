@@ -49,7 +49,7 @@ export default function SiteFooter() {
                 <i className={styles.ok} /> Wiki เดโม พร้อมใช้งาน
               </span>
               <span className={styles.stat}>
-                <i /> Google Auth · แบบร่าง
+                <i /> Google Auth + 2FA · รอ deploy
               </span>
               <span className={styles.stat}>
                 <i /> R2 / Worker · ต้อง deploy

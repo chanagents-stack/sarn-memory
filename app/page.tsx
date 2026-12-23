@@ -94,7 +94,7 @@ export default function HomePage() {
           <div className={s.micro}>
             <span className={s.microBold}>Markdown ล้วน</span>
             <span className={s.microSep}>·</span>
-            <span className={s.microBold}>Google Auth แบบร่าง</span>
+            <span className={s.microBold}>Google OAuth + TOTP 2FA</span>
             <span className={s.microSep}>·</span>
             <span className={s.microBold}>เก็บจริงบน R2 เมื่อ deploy</span>
           </div>
@@ -103,7 +103,7 @@ export default function HomePage() {
         <HeroDashboard />
       </section>
 
-      <div className={s.strip} aria-label="เทคโนโลยีที่วางแผนให้รองรับ">
+      <div className={s.strip} aria-label="เทคโนโลยีที่รองรับ">
         <div className={s.stripInner}>
           <span className={s.stripLabel}>เข้ากับวิธีทำงานที่มีอยู่</span>
           {stackItems.map((item) => (
