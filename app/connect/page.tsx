@@ -3,12 +3,13 @@ import Link from "next/link";
 import Icon from "@/components/Icon";
 import Reveal from "@/components/Reveal";
 import ConnectTabs from "@/components/connect/ConnectTabs";
+import AuthPanel from "@/components/connect/AuthPanel";
 import s from "./connect.module.css";
 
 export const metadata: Metadata = {
   title: "เชื่อมต่อ",
   description:
-    "คู่มือเชื่อมต่อ SARN กับ Agent API, Karpathy LLM Wiki Plugin for Obsidian และ Cloudflare Worker + R2 พร้อมแผน Google Auth ที่ยังเป็นแบบร่าง",
+    "คู่มือเชื่อมต่อ SARN กับ Agent API, Karpathy LLM Wiki Plugin for Obsidian และ Cloudflare Worker + R2 พร้อมระบบ Google OAuth + TOTP 2FA",
 };
 
 export default function ConnectPage() {
@@ -84,10 +85,10 @@ export default function ConnectPage() {
                 <div className={s.bpBody}>
                   <strong>Google Auth</strong>
                   <small>
-                    OAuth 2.0 → ตรวจ ID token ที่ Worker → ออก HttpOnly session
+                    OAuth 2.0 PKCE → ตรวจ ID token → TOTP 6 หลัก → HttpOnly session
                   </small>
                 </div>
-                <span className={`tag tagAccent ${s.bpTag}`}>แบบร่าง</span>
+                <span className={`tag tagOk ${s.bpTag}`}>ในโค้ด</span>
               </div>
               <div className={s.bpRow}>
                 <span className={s.bpIcon}>
@@ -152,13 +153,13 @@ export default function ConnectPage() {
                 <div className={s.archKicker}>ประตูเดียว</div>
                 <h3 className={s.archTitle}>Cloudflare Worker</h3>
                 <p className={s.archDesc}>
-                  เสิร์ฟหน้าเว็บ static export, ตรวจเซสชัน Google, อ่านและเขียนไฟล์ใน R2
-                  และตอบ 503 สำหรับ /api/* ที่ยังไม่เปิดใช้งาน
+                  เสิร์ฟหน้าเว็บ static export, ตรวจเซสชัน Google + TOTP 2FA, อ่านและเขียนไฟล์ใน R2
+                  และให้บริการ API ของ Wiki Memory กับ Agent-to-Agent
                 </p>
                 <div className={s.archChips}>
                   <span className={s.archChip}>ASSETS</span>
                   <span className={s.archChip}>WIKI_BUCKET</span>
-                  <span className={s.archChip}>/api/* → 503</span>
+                  <span className={s.archChip}>/api/*</span>
                 </div>
               </article>
 
@@ -197,17 +198,17 @@ export default function ConnectPage() {
                   <strong>ด่านตรวจสิทธิ์: Google Auth</strong>
                   <p>
                     ผู้ใช้ยืนยันตัวตนกับ Google → Worker ตรวจ ID token และรายการอีเมลที่อนุญาต
-                    → ออก HttpOnly session ให้เว็บและ agent ใช้ต่อ
+                    → ยืนยันรหัส TOTP 6 หลัก → ออก HttpOnly session ให้เว็บใช้ต่อ
                   </p>
                 </div>
-                <span className="tag tagAccent">แบบร่าง</span>
+                <span className="tag tagOk">ในโค้ด</span>
               </div>
               <div className={s.gateNote}>
                 <Icon name="info" size={15} />
                 <span>
-                  สถานะปัจจุบัน: Worker ในโปรเจกต์ยังเป็นโครงที่ตอบ 503 สำหรับทุกเส้นทาง
-                  <code className={s.inlineCode}>/api/*</code> และยังไม่ได้ deploy เข้าบัญชี Cloudflare
-                  จึงยังไม่มีการอ่านเขียน R2 หรือออกเซสชันจริง
+                  สถานะปัจจุบัน: Worker ในโปรเจกต์พร้อมใช้งานทั้ง <code className={s.inlineCode}>/api/*</code>,
+                  Google OAuth + TOTP 2FA และ Wiki/A2A API แล้ว แต่ยังไม่ได้ deploy เข้าบัญชี Cloudflare
+                  และยังไม่ได้เปิด R2 จึงยังไม่มีการอ่านเขียนไฟล์จริง
                 </span>
               </div>
             </div>
@@ -241,11 +242,11 @@ export default function ConnectPage() {
             <Reveal>
               <div className={s.authCopy}>
                 <span className="eyebrow">Google Auth</span>
-                <h2 id="auth-title">ใช้ Google Auth แทนรหัสผ่านและ 2FA ทางอีเมล</h2>
+                <h2 id="auth-title">ใช้ Google Auth + TOTP 2FA แทนรหัสผ่าน</h2>
                 <p>
                   เราเปลี่ยนแนวทางการเข้าสู่ระบบมาใช้บัญชี Google เพื่อลดภาระการเก็บรหัสผ่าน
-                  และไม่ต้องส่งรหัส OTP ทางอีเมลอีกต่อไป — ผู้ใช้ยืนยันตัวตนกับ Google โดยตรง
-                  แล้ว Worker จึงออกเซสชันของ SARN ให้
+                  และเพิ่มด่านยืนยันตัวตนขั้นที่สองด้วยรหัส TOTP 6 หลักจากแอป Authenticator
+                  ก่อน Worker จะออกเซสชันของ SARN ให้
                 </p>
 
                 <ol className={s.authSteps}>
@@ -255,7 +256,7 @@ export default function ConnectPage() {
                     </span>
                     <div>
                       <h3>
-                        ผู้ใช้เลือกบัญชี Google <span className="tag tagAccent">แบบร่าง</span>
+                        ผู้ใช้เลือกบัญชี Google <span className="tag tagOk">OAuth 2.0 + PKCE</span>
                       </h3>
                       <p>
                         หน้าเว็บพาไปที่ Google OAuth consent แล้วรับ authorization code
@@ -269,11 +270,11 @@ export default function ConnectPage() {
                     </span>
                     <div>
                       <h3>
-                        Worker ตรวจ ID token <span className="tag tagAccent">แบบร่าง</span>
+                        Worker ตรวจ ID token <span className="tag tagOk">ตรวจอีเมล</span>
                       </h3>
                       <p>
-                        ตรวจลายเซ็น ผู้ออก token วันหมดอายุ และอีเมลว่าอยู่ในรายการที่อนุญาต
-                        ก่อนสร้างเซสชัน
+                        ตรวจผู้ออก token วันหมดอายุ และอีเมลว่าอยู่ในรายการที่อนุญาต
+                        แล้วจึงให้กรอกรหัส TOTP 6 หลักจากแอป Authenticator
                       </p>
                     </div>
                   </li>
@@ -283,11 +284,11 @@ export default function ConnectPage() {
                     </span>
                     <div>
                       <h3>
-                        ออก HttpOnly session cookie <span className="tag tagAccent">แบบร่าง</span>
+                        ออก HttpOnly session cookie <span className="tag tagOk">TOTP 2FA</span>
                       </h3>
                       <p>
-                        เว็บและ API ใช้เซสชันเดียวกันโดยไม่เก็บ token ใน localStorage
-                        และไม่เก็บรหัสผ่านของผู้ใช้ในระบบ
+                        หลังยืนยันรหัสสำเร็จ เว็บและ API ใช้เซสชันเดียวกันโดยไม่เก็บ token
+                        ใน localStorage และไม่เก็บรหัสผ่านของผู้ใช้ในระบบ
                       </p>
                     </div>
                   </li>
@@ -296,52 +297,26 @@ export default function ConnectPage() {
                 <div className={s.authEnv} aria-label="ค่าที่ต้องตั้งบน Worker">
                   <span>GOOGLE_CLIENT_ID</span>
                   <span>GOOGLE_CLIENT_SECRET</span>
+                  <span>GOOGLE_REDIRECT_URI</span>
                   <span>SESSION_SECRET</span>
-                  <span>ALLOWED_GOOGLE_EMAILS</span>
+                  <span>ALLOWED_EMAILS</span>
+                  <span>TOTP_SECRET_BASE32</span>
                 </div>
               </div>
             </Reveal>
 
             <Reveal delay={90}>
               <div className={s.mockWrap}>
-                <div className={s.mockWindow} aria-label="ตัวอย่างหน้าจอเข้าสู่ระบบด้วย Google ที่ยังไม่ทำงาน">
+                <div className={s.mockWindow} aria-label="เข้าสู่ระบบ SARN ด้วย Google และ TOTP 2FA">
                   <div className={s.mockBar}>
                     <div className={s.mockDots} aria-hidden="true">
                       <i />
                       <i />
                       <i />
                     </div>
-                    <span className={s.mockUrl}>sarn-memory.&lt;subdomain&gt;.workers.dev/login</span>
+                    <span className={s.mockUrl}>sarn-memory.&lt;subdomain&gt;.workers.dev/connect/</span>
                   </div>
-                  <div className={s.mockBody}>
-                    <span className={s.mockBadge}>
-                      <Icon name="info" size={12} /> ตัวอย่างหน้าจอ · ยังไม่ทำงาน
-                    </span>
-                    <h3>เข้าสู่ระบบ SARN</h3>
-                    <p>
-                      ใช้บัญชี Google เพื่ออ่านและเขียน memory ในวิกิของคุณ
-                      โดยไม่ต้องสร้างรหัสผ่านใหม่
-                    </p>
-                    <button type="button" className={s.mockGoogle} disabled aria-disabled="true">
-                      <Icon name="google" size={19} />
-                      ดำเนินการต่อด้วย Google
-                    </button>
-                    <p className={s.mockHint}>
-                      ปุ่มนี้ถูกปิดไว้ในเดโม — ไม่มีการเรียก Google OAuth หรือส่งข้อมูลออกจากหน้านี้
-                    </p>
-                    <div className={s.mockFlow} aria-hidden="true">
-                      <span>Google ID token</span>
-                      <i>→</i>
-                      <span>Worker ตรวจสิทธิ์</span>
-                      <i>→</i>
-                      <span>HttpOnly session</span>
-                    </div>
-                    <p className={s.mockNotice}>
-                      เมื่อพร้อม deploy จริง ให้สร้าง OAuth 2.0 Client ID ใน Google Cloud Console,
-                      ลงทะเบียน redirect URI ของ Worker และตั้งค่า secrets ทั้งสี่รายการด้านบน
-                      จากนั้นจึงเปลี่ยน Worker จากโครง 503 มาเป็นตัวตรวจเซสชันจริง
-                    </p>
-                  </div>
+                  <AuthPanel />
                 </div>
               </div>
             </Reveal>
@@ -354,19 +329,19 @@ export default function ConnectPage() {
           <Reveal>
             <div className={s.bottomCard}>
               <div>
-                <h2>ลองอ่าน Wiki เดโม หรือดูหน้าจอ Google Auth ก่อนได้</h2>
+                <h2>ลองอ่าน Wiki เดโม หรือดูขั้นตอน Google Auth + 2FA ก่อนได้</h2>
                 <p>
-                  เดโมทำงานในเบราว์เซอร์โดยไม่ต้องเข้าสู่ระบบ ส่วนหน้าจอ Google Auth
-                  แสดงวิธีทำงานที่ออกแบบไว้และรายการค่าที่ต้องตั้งก่อนเปิดใช้จริง
+                  เดโมทำงานในเบราว์เซอร์โดยไม่ต้องเข้าสู่ระบบ ส่วนแผง Google Auth ด้านบน
+                  จะเชื่อมกับ Worker จริงเมื่อ deploy และตั้งค่า OAuth + TOTP secrets ครบแล้ว
                 </p>
               </div>
               <div className={s.bottomActions}>
                 <Link href="/wiki/" className="btn btnPrimary">
                   เปิด Wiki เดโม <Icon name="arrowRight" size={15} />
                 </Link>
-                <Link href="/login/" className="btn btnGhost">
-                  ดูหน้าเข้าสู่ระบบ <Icon name="arrowUpRight" size={14} />
-                </Link>
+                <a href="#auth" className="btn btnGhost">
+                  ไปที่แบบฟอร์มเข้าสู่ระบบ <Icon name="arrowUpRight" size={14} />
+                </a>
               </div>
             </div>
           </Reveal>

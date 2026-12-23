@@ -37,19 +37,19 @@ const tabs: Tab[] = [
       "เขียนกลับด้วย PUT /api/wiki/{path} พร้อมระบุแหล่งที่มาและ agent id",
       "ตรวจผลใน log.md และหน้า index.md ทุกครั้งหลังเขียน",
     ],
-    codeLabel: "agent.env · planned",
-    code: `# ตัวอย่างการตั้งค่าฝั่ง agent (ยังไม่เปิดใช้งานจริง)
+    codeLabel: "agent.env · ตัวอย่าง",
+    code: `# ตัวอย่างการตั้งค่าฝั่ง agent (ต้อง deploy Worker และเปิด R2 ก่อน)
 SARN_BASE_URL=https://sarn-memory.<subdomain>.workers.dev
 SARN_AGENT_ID=research-01
 SARN_AUTH=google-session
 
-# ตัวอย่าง endpoint ในแผน
+# endpoint ที่ Worker รองรับ
 GET  /api/wiki/index
 GET  /api/wiki/concepts/llm-wiki.md
 PUT  /api/wiki/concepts/memory-layers.md
 POST /api/memory/ingest
 GET  /api/health`,
-    note: "endpoint ทั้งหมดในหน้านี้เป็นข้อเสนอในแผน — Worker ในโปรเจกต์ตอบ 503 สำหรับ /api/* จนกว่าจะเปิดใช้ระบบตรวจสิทธิ์และการเขียน R2",
+    note: "endpoint เหล่านี้มีอยู่ใน Worker แล้ว — ต้อง deploy, เปิด R2 และตั้งค่า secrets ก่อนเรียกใช้งานจริง",
     link: { href: "#auth", label: "ดูวิธีตรวจสิทธิ์ด้วย Google Auth" },
   },
   {
@@ -86,14 +86,14 @@ sync: pull-on-open, push-on-save`,
     kicker: "สำหรับ deploy จริง",
     title: "วางเว็บและ API ไว้บน Cloudflare Worker เดียวกัน",
     description:
-      "เว็บนี้ build เป็น static export แล้วให้ Worker เสิร์ฟผ่าน Assets ส่วน R2 เก็บไฟล์วิกิ และ /api/* จะเป็นประตูอ่านเขียนในอนาคต",
+      "เว็บนี้ build เป็น static export แล้วให้ Worker เสิร์ฟผ่าน Assets ส่วน R2 เก็บไฟล์วิกิ และ /api/* เป็นประตูอ่านเขียน Wiki Memory กับ Agent-to-Agent",
     steps: [
       "สร้างบัคเก็ต R2 ชื่อ sarn-memory-wiki แล้วผูก binding WIKI_BUCKET ใน Worker",
       "build เว็บด้วย next build ซึ่งจะสร้าง static export ไว้ที่โฟลเดอร์ out/",
       "deploy Worker ที่มีทั้ง assets และ R2 binding ด้วย Wrangler",
-      "ตั้งค่า secrets ของ Google OAuth และทดสอบ /api/health ก่อนเปิดใช้ /api/wiki",
+      "ตั้งค่า secrets ของ Google OAuth + TOTP และทดสอบ /api/health ก่อนเปิดใช้ /api/wiki",
     ],
-    codeLabel: "cloudflare/deploy · planned",
+    codeLabel: "cloudflare/deploy · พร้อม deploy",
     code: `# wrangler.jsonc (มีอยู่ในโปรเจกต์แล้ว)
 {
   "name": "sarn-memory",
@@ -108,7 +108,7 @@ sync: pull-on-open, push-on-save`,
 pnpm install && pnpm build
 npx wrangler r2 bucket create sarn-memory-wiki
 npx wrangler deploy`,
-    note: "ในโปรเจกต์มี cloudflare/worker.ts ที่ตอบ 503 สำหรับ /api/* และเสิร์ฟหน้าเว็บจาก assets — ยังไม่ได้ deploy เข้าบัญชี Cloudflare ของคุณ",
+    note: "ในโปรเจกต์มี cloudflare/worker.ts ที่ให้บริการ /api/* (Wiki/A2A + Google OAuth/TOTP) และเสิร์ฟหน้าเว็บจาก assets — ยังไม่ได้ deploy เข้าบัญชี Cloudflare และยังไม่ได้เปิด R2",
   },
 ];
 
