@@ -68,6 +68,37 @@ test("only signed-in humans can view the read-only wiki graph", async () => {
   assert.equal(calls.length,3);
 });
 
+test("graph reader returns only a selected, visible document to a verified human", async () => {
+  const { env, send, calls } = fixture();
+  const target = "/api/graph/page?page=";
+  const session = async verified => ({Cookie: "sarn_session=" + await signToken({
+    sub:env.ALLOWED_EMAILS, google_sub:"human", mfa_verified:verified, exp:Date.now()+60000
+  },env.SESSION_SECRET)});
+  const signed = await session(true);
+  const path = target+"notes%2Ftest";
+  assert.equal((await send(path,"GET",{})).status,401);
+  assert.equal((await send(path,"GET",await session(false))).status,401);
+  assert.equal((await send(path)).status,403);
+  assert.equal((await send(path,"GET",{...signed, Referer:base+"/wiki/"})).status,403);
+  assert.equal((await send(path,"PUT",{...signed,Origin:base},"demo")).status,405);
+  env.WIKI_BUCKET.list = async ({prefix}) => ({objects:[
+    "notes/test","log","AGENTS","inbox/a","agents/a","raw/a",".hidden","_write/test","big"
+  ].map(name=>({key:prefix+name+".md", size:name==="big"?6000000:100}))});
+  for (const name of ["inbox/a","agents/a","raw/a",".hidden","_write/test","missing","../log"]) {
+    assert.equal((await send(target+encodeURIComponent(name),"GET",signed)).status,404);
+  }
+  assert.equal((await send(target+"big","GET",signed)).status,413);
+  for (const name of ["log","AGENTS"]) assert.equal((await send(target+name,"GET",signed)).status,403);
+  assert.deepEqual(calls,[]);
+  const response = await send(path,"GET",signed);
+  assert.equal(response.status,200);
+  assert.match(response.headers.get("cache-control"), /private, no-store/);
+  assert.deepEqual(await response.json(),{content:"test"});
+  assert.deepEqual(calls,["wiki/notes/test.md"]);
+  env.KEY_ADMIN_EMAILS = env.ALLOWED_EMAILS;
+  for (const name of ["log","AGENTS"]) assert.equal((await send(target+name,"GET",signed)).status,200);
+});
+
 test("public requests cannot read or write production files", async () => {
   const { send, calls } = fixture();
   for (const [method, path] of [["GET", "/api/wiki/index"], ["GET", "/api/wiki/test.md"],

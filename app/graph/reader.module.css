@@ -1,0 +1,34 @@
+.dialog {
+  width: min(800px, 94vw);
+  max-width: 94vw;
+  height: min(82dvh, 940px);
+  max-height: 92dvh;
+  margin: auto;
+  padding: 0;
+  background: var(--card);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  overflow: hidden;
+  box-shadow: var(--shadow);
+}
+.dialog[open] { display: flex; flex-direction: column; }
+.dialog::backdrop { background: rgba(25, 32, 22, .42); backdrop-filter: blur(3px); }
+.dialog header, .dialog nav { display: flex; align-items: center; gap: 8px; padding: 12px 20px; border-bottom: 1px solid var(--line); }
+.dialog header div { min-width: 0; flex: 1; }
+.dialog h2 { font-size: 20px; margin: 0; line-height: 1.5; overflow-wrap: anywhere; }
+.dialog header h2 { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+.dialog small { font-size: 12px; color: var(--body); }
+.dialog header button, .dialog nav button { min-width: 36px; padding: 8px 12px; font-size: 14px; border-radius: 10px; }
+.dialog nav { padding-block: 7px; }
+.dialog nav button[aria-pressed=true] { background: var(--ink); color: white; }
+.body { padding: clamp(18px, 4vw, 44px); overflow: auto; overscroll-behavior: contain; overflow-wrap: anywhere; }
+.body h2 { font-size: 25px; margin: 15px 0; }
+.dialog .body button { display: inline; padding: 1px 3px; background: var(--accent-wash); color: var(--accent-deep); border-bottom: 1px dashed currentColor; }
+.source { font: 14px/1.8 var(--mono); white-space: pre-wrap; margin: 0; }
+.message { padding: 12px 20px; color: var(--accent-deep); margin: 0; background: var(--accent-wash); }
+@media(max-width:600px) {
+  .dialog { height: 90dvh; }
+  .dialog header, .dialog nav { padding-inline: 12px; }
+  .dialog header button { padding: 10px 6px; }
+}

@@ -2,7 +2,7 @@ import type { R2Bucket } from "./types";
 import { sanitizeStorageKey } from "./middleware/path-guard";
 
 // Keep R2 requests, memory and response size bounded per graph load.
-export async function wikiGraph(bucket: R2Bucket, prefix: string) {
+async function graphFiles(bucket: R2Bucket, prefix: string) {
   const listing = await bucket.list({ prefix, limit: 256 });
   const eligible = listing.objects.filter(({ key }) => {
     const path = key.slice(prefix.length);
@@ -11,6 +11,18 @@ export async function wikiGraph(bucket: R2Bucket, prefix: string) {
       (path === "AGENTS.md" || path === "log.md" || sanitizeStorageKey(prefix, path) === key);
   });
   const files = eligible.slice(0, 36);
+  return { files, truncated: Boolean(listing.truncated || eligible.length > files.length) };
+}
+
+// Resolve a selection against the same filtered listing as the graph. Never
+// use a client-provided path as an R2 key.
+export async function graphFile(bucket: R2Bucket, prefix: string, slug: string) {
+  const { files } = await graphFiles(bucket, prefix);
+  return files.find(({key}) => key.slice(prefix.length, -3) === slug);
+}
+
+export async function wikiGraph(bucket: R2Bucket, prefix: string) {
+  const { files, truncated } = await graphFiles(bucket, prefix);
   const pages = files.map(({ key }) => key.slice(prefix.length, -3));
   const paths = new Map<string, number>();
   const aliases = new Map<string, number>();
@@ -20,7 +32,7 @@ export async function wikiGraph(bucket: R2Bucket, prefix: string) {
     aliases.set(name, aliases.has(name) ? -1 : i);
   });
   const edges: [number, number][] = [];
-  let partial = Boolean(listing.truncated || eligible.length > files.length);
+  let partial = truncated;
   let budget = 1024 * 1024;
   for (let i = 0; i < files.length; i++) {
     const { key, size } = files[i];
