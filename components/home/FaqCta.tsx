@@ -76,10 +76,9 @@ export function FaqSection() {
                   </span>
                 </summary>
                 <p className={s.faqA}>
-                  ยังครับ หน้า <Link href="/login/">เข้าสู่ระบบ</Link> แสดงหน้าจอ Google Auth
-                  เป็นตัวอย่างเท่านั้น ยังไม่มีการเรียก Google OAuth หรือออกเซสชันจริง
-                  การเปิดใช้ต้องตั้งค่า OAuth Client ID/Secret และระบบเซสชันบน Worker ก่อน —
-                  รายละเอียดอยู่ใน <Link href="/connect/#auth">หัวข้อความปลอดภัย</Link>
+                  Worker รองรับ Google OAuth 2.0 + TOTP 2FA แล้ว แต่เดโมนี้ยังไม่ได้ deploy Worker
+                  และยังไม่ได้ตั้งค่า secrets จึงยังไม่มีการเรียก Google OAuth จริงบนหน้านี้ —
+                  ดูขั้นตอนตั้งค่าได้ที่ <Link href="/connect/#auth">หน้าเชื่อมต่อ → Google Auth</Link>
                 </p>
               </details>
 
@@ -131,14 +130,14 @@ export function CtaSection() {
               <h2 className={s.ctaTitle}>ให้ agent ตัวแรกของคุณเริ่มจำ</h2>
               <p className={s.ctaText}>
                 ลองเดินดู Wiki เดโม อ่านหน้าแนวคิด และเขียน memory ของคุณเองในเบราว์เซอร์
-                หรือไปดูแผนการเชื่อมต่อ Worker, R2 และ Google Auth ก่อนตัดสินใจ deploy
+                หรือไปดูวิธี deploy Worker, R2 และ Google OAuth + TOTP 2FA ก่อนตัดสินใจ deploy
               </p>
               <div className={s.ctaActions}>
                 <Link href="/wiki/" className="btn btnAccent">
                   เปิด Wiki เดโม <Icon name="arrowRight" size={16} />
                 </Link>
                 <Link href="/connect/" className="btn btnWhite">
-                  วางแผนเชื่อมต่อ <Icon name="arrowUpRight" size={15} />
+                  ดูวิธีเชื่อมต่อ <Icon name="arrowUpRight" size={15} />
                 </Link>
               </div>
               <p className={s.ctaNote}>
