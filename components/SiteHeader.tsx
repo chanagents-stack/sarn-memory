@@ -39,13 +39,13 @@ export default function SiteHeader() {
       <div className={styles.announce}>
         <div className={styles.announceInner}>
           <span className={styles.dot} aria-hidden="true" />
-          <span>เดโม Wiki พร้อมลองแล้ว</span>
+          <span>Agent API</span>
           <span className={styles.sep} aria-hidden="true">
             ·
           </span>
-          <span className={styles.announceMuted}>Worker + Google OAuth + TOTP 2FA พร้อมในโค้ด · รอ deploy</span>
-          <Link href="/connect/#auth" className={styles.announceLink}>
-            ดูสถานะ <Icon name="arrowRight" size={11} />
+          <span className={styles.announceMuted}>กำหนดสิทธิ์และอายุคีย์แยกราย Agent</span>
+          <Link href="/connect/keys/" className={styles.announceLink}>
+            จัดการคีย์ <Icon name="arrowRight" size={11} />
           </Link>
         </div>
       </div>
@@ -119,7 +119,7 @@ export default function SiteHeader() {
                 เปิด Wiki เดโม
                 <Icon name="arrowRight" size={15} />
               </Link>
-              <p>Google OAuth + TOTP 2FA พร้อมใน Worker — ต้อง deploy และตั้งค่า secrets ก่อนใช้งานจริง</p>
+              <p>การจัดการคีย์ต้องยืนยันตัวตนผู้ดูแลผ่าน Google และ TOTP</p>
             </div>
           </div>
         )}

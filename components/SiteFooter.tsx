@@ -21,7 +21,7 @@ export default function SiteFooter() {
             </p>
             <div className={styles.status}>
               <span className={styles.dot} aria-hidden="true" />
-              เดโมสาธารณะ · ข้อมูลไม่ถูกบันทึกขึ้นเซิร์ฟเวอร์
+              Wiki เดโมแยกจากข้อมูลจริงใน API
             </div>
           </div>
 
@@ -49,10 +49,10 @@ export default function SiteFooter() {
                 <i className={styles.ok} /> Wiki เดโม พร้อมใช้งาน
               </span>
               <span className={styles.stat}>
-                <i /> Google Auth + 2FA · รอ deploy
+                <i className={styles.ok} /> Google Auth + 2FA
               </span>
               <span className={styles.stat}>
-                <i /> R2 / Worker · ต้อง deploy
+                <i className={styles.ok} /> Worker · R2 · D1
               </span>
             </div>
           </div>
