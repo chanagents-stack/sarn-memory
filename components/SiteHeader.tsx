@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { usePathname } from "next/navigation";
 import Brand from "./Brand";
-import { useSession } from "./Session";
+import { accountName, useSession } from "./Session";
 import Icon from "./Icon";
 import styles from "./SiteHeader.module.css";
 
@@ -30,8 +30,8 @@ export default function SiteHeader() {
   const current = normalize(pathname);
   const view = useSession();
   const signed = view.kind === "signed-in";
-  const account = signed ? "บัญชีของฉัน" : view.kind === "two-factor" ? "ยืนยัน 2FA" :
-    view.kind === "loading" ? "…" : view.kind === "demo" ? "บัญชี" : "เข้าสู่ระบบ";
+  const account = signed ? accountName(view.actor) : view.kind === "two-factor" ? "ยืนยัน 2FA" :
+    view.kind === "loading" ? "…" : view.kind === "signed-out" ? "เข้าสู่ระบบ" : "บัญชี";
   const graphLink = signed || view.kind === "demo";
   const destination = graphLink ? "/graph/" : "/wiki/";
   const [open, setOpen] = useState(false);
@@ -74,9 +74,14 @@ export default function SiteHeader() {
           <div className={styles.actions}>
             <a
               href="/connect/#auth"
-              className={`${styles.login} ${current === "/login" ? styles.loginActive : ""}`}
+              className={`${styles.login} ${signed ? styles.profile : current === "/login" ? styles.loginActive : ""}`}
+              aria-label={signed ? `บัญชีของฉัน · ${account}` : undefined}
+              title={signed ? account : undefined}
             >
-              {account}
+              {signed ? <>
+                <span className={styles.initial} aria-hidden="true">{account.charAt(0).toUpperCase()}</span>
+                <span className={styles.username}>{account}</span>
+              </> : account}
             </a>
             <a href={destination} className={`btn btnPrimary btnSm ${styles.cta}`}>
               {graphLink ? "กราฟความรู้" : "เปิด Wiki"}
@@ -116,7 +121,7 @@ export default function SiteHeader() {
                 className={styles.panelLink}
                 onClick={() => setOpen(false)}
               >
-                {account}
+                <span className={styles.username}>{account}</span>
                 <Icon name="user" size={16} />
               </a>
             </div>
@@ -125,7 +130,7 @@ export default function SiteHeader() {
                 {graphLink ? "กราฟความรู้" : "เปิด Wiki เดโม"}
                 <Icon name="arrowRight" size={15} />
               </a>
-              <p>การจัดการคีย์ต้องยืนยันตัวตนผู้ดูแลผ่าน Google และ TOTP</p>
+              <p>{signed ? "เลือกชื่อของคุณเพื่อดูบัญชีหรือออกจากระบบ" : "การจัดการคีย์สงวนไว้สำหรับผู้ดูแล"}</p>
             </div>
           </div>
         )}

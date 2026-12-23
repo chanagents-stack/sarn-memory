@@ -1,12 +1,12 @@
 import type { Metadata } from "next";
-import { AccountLink } from "@/components/Session";
+import AuthPanel from "@/components/connect/AuthPanel";
 import Link from "next/link";
 import Brand from "@/components/Brand";
 import Icon from "@/components/Icon";
 import s from "./login.module.css";
 
 export const metadata: Metadata = {
-  title: "เข้าสู่ระบบด้วย Google",
+  title: "บัญชีผู้ใช้",
   description:
     "เข้าสู่ระบบ SARN สำหรับบัญชีที่ได้รับอนุญาต",
 };
@@ -18,7 +18,7 @@ export default function LoginPage() {
         <div className={s.crumbs}>
           <Link href="/">หน้าแรก</Link>
           <span>/</span>
-          <span>เข้าสู่ระบบ</span>
+          <span>บัญชีผู้ใช้</span>
         </div>
 
         <div className={s.card}>
@@ -29,24 +29,14 @@ export default function LoginPage() {
             </div>
 
             <h1 id="login-title">บัญชี SARN</h1>
-            <p className={s.lead}>
-              บัญชีที่ได้รับอนุญาตเข้าสู่พื้นที่ของทีมได้ด้วย Google และการยืนยันตัวตนสองขั้นตอน
-            </p>
-
-            <AccountLink><Link href="/connect/#auth" className={s.googleBtn}>
-              <Icon name="google" size={20} />
-              ไปที่แบบฟอร์มเข้าสู่ระบบ
-            </Link></AccountLink>
+            <AuthPanel />
 
             <div className={s.divider}>หรือ</div>
             <a href="/wiki/" className={s.guestLink}>
-              <span>อ่าน Wiki เดโมโดยไม่ต้องเข้าสู่ระบบ</span>
+              <span>เปิด Wiki เดโม</span>
               <Icon name="arrowRight" size={16} />
             </a>
 
-            <p className={s.privacy}>
-              SARN ไม่เก็บรหัสผ่าน Google ของคุณ
-            </p>
           </section>
 
           <aside className={s.planPanel} aria-label="สิทธิ์การใช้งาน">

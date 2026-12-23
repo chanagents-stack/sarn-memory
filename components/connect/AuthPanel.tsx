@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import Icon from "../Icon";
 import a from "./AuthPanel.module.css";
-import { useSession, sessionChanged } from "../Session";
+import { accountName, useSession, sessionChanged } from "../Session";
 
 type MeResponse = {
   ok?: boolean;
@@ -26,6 +26,26 @@ const ERROR_LABELS: Record<string, string> = {
 function authErrorMessage(reason: string | null): string {
   if (!reason) return "เข้าสู่ระบบไม่สำเร็จ กรุณาลองใหม่อีกครั้ง";
   return ERROR_LABELS[reason] || "เข้าสู่ระบบไม่สำเร็จ กรุณาลองใหม่อีกครั้ง";
+}
+
+export function AccountIntro() {
+  const view = useSession();
+  if (view.kind === "signed-in") return <>
+    <span className="eyebrow">พื้นที่ของทีม</span>
+    <h2 id="auth-title">บัญชีของฉัน</h2>
+    <p>เปิดกราฟเพื่ออ่านหน้า Wiki และสำรวจความเชื่อมโยงได้ทันที ผู้ดูแลสามารถจัดการสิทธิ์ของ Agent ได้จากบัญชีนี้</p>
+    <a href="/connect/keys/" className="btn btnGhost" style={{marginTop: 22}}>จัดการ Agent API Key</a>
+  </>;
+  if (view.kind === "two-factor") return <>
+    <span className="eyebrow">ยืนยันตัวตนสองขั้นตอน</span>
+    <h2 id="auth-title">ยืนยันบัญชีของคุณ</h2>
+    <p>กรอกรหัสจากแอปยืนยันตัวตนเพื่อเปิดพื้นที่ของทีม</p>
+  </>;
+  return <>
+    <span className="eyebrow">สำหรับผู้มีสิทธิ์</span>
+    <h2 id="auth-title">{view.kind === "signed-out" ? "เข้าสู่พื้นที่ของทีม" : "บัญชี SARN"}</h2>
+    <p>ทีมใช้บัญชี Google และการยืนยันตัวตนสองขั้นตอนเพื่อเข้าถึงคลังความรู้</p>
+  </>;
 }
 
 export default function AuthPanel() {
@@ -115,7 +135,7 @@ export default function AuthPanel() {
       if (!response.ok) throw new Error();
       setCode("");
       setQueryMessage(null);
-      window.history.replaceState({}, "", "/connect/");
+      window.history.replaceState({}, "", window.location.pathname + window.location.hash);
       sessionChanged();
     } catch {
       setError("ออกจากระบบไม่สำเร็จ กรุณาลองใหม่");
@@ -208,7 +228,7 @@ export default function AuthPanel() {
   }
 
   if (view.kind === "signed-in") {
-    const displayName = view.actor.name || view.actor.id || "ผู้ใช้ SARN";
+    const displayName = accountName(view.actor);
     const initial = displayName.trim().charAt(0).toUpperCase() || "S";
     const nextHref = "/graph/";
     const nextLabel = "เปิดกราฟความรู้";
@@ -216,21 +236,13 @@ export default function AuthPanel() {
     return (
       <div className={a.body}>
         <span className={a.badgeOk}>
-          <Icon name="check" size={12} /> เข้าสู่ระบบแล้ว
+          <Icon name="check" size={12} /> บัญชีที่ใช้งานอยู่
         </span>
         <div className={a.avatar} aria-hidden="true">
           {initial}
         </div>
-        <h3 className={a.title}>สวัสดี {displayName}</h3>
-        <p className={a.lead}>
-          {view.actor.id} · ยืนยันตัวตนด้วยบัญชี Google เรียบร้อยแล้ว
-        </p>
-        <div className={a.metaRow}>
-          <span className="tag tagOk">session verified</span>
-          <span className="tag">
-            {view.actor.role === "human" ? "human session" : `${view.actor.role} session`}
-          </span>
-        </div>
+        <h3 className={a.title}>{displayName}</h3>
+        <p className={a.lead} style={{overflowWrap:"anywhere"}}>{view.actor.id}</p>
         <div className={a.signedInActions}>
           <a href={nextHref} className={a.primaryLink}>
             {nextLabel}
