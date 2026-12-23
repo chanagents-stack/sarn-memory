@@ -2,6 +2,8 @@
  * SARN — shared Cloudflare Worker types
  */
 
+import type { RateConfig } from "./middleware/rate-observe";
+
 export interface Fetcher {
   fetch(request: Request): Promise<Response>;
 }
@@ -26,7 +28,7 @@ export interface R2Bucket {
   }>;
 }
 
-export interface Env {
+export interface Env extends RateConfig {
   ASSETS: Fetcher;
   WIKI_BUCKET?: R2Bucket;
   WIKI_PREFIX?: string;
@@ -38,6 +40,8 @@ export interface Env {
 
   // Agent & session secrets
   AGENT_API_KEY?: string;
+  /** Optional secret JSON object mapping agent IDs to distinct bearer keys. */
+  AGENT_KEYS_JSON?: string;
   SESSION_SECRET?: string;
 
   // Google OAuth 2.0 + TOTP 2FA

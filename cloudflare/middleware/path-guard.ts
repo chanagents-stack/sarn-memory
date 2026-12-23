@@ -23,7 +23,7 @@ export const verifySecretTimingSafe = timingSafeEqual;
  */
 export function buildCorsHeaders(request: Request, env: Env): Record<string, string> {
   const origin = request.headers.get("Origin");
-  if (!origin) return {};
+  if (!origin || origin === "null") return {};
   const ownOrigin = new URL(request.url).origin;
   const allowed = [...listEnv(env.ALLOWED_ORIGIN), ...listEnv(env.ALLOWED_ORIGINS)];
   if (origin !== ownOrigin && !allowed.includes(origin)) return {};
@@ -55,7 +55,7 @@ export function parseAgentId(value: string | null | undefined): string | null {
  * append-only log.md managed by the Worker.
  */
 export function sanitizeStorageKey(prefix: string, rawSubPath: string): string | null {
-  if (!rawSubPath || rawSubPath.length > MAX_WIKI_PATH_CHARS) return null;
+  if (!rawSubPath || rawSubPath.length > MAX_WIKI_PATH_CHARS || /%2f/i.test(rawSubPath)) return null;
 
   let decoded: string;
   try {

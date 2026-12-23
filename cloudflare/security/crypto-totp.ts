@@ -56,6 +56,8 @@ export async function verifyToken<T extends ExpiringToken>(
   token: string,
   secret: string,
 ): Promise<T | null> {
+  // Reject malformed or oversized cookies before allocation and HMAC work.
+  if (token.length > 8192 || !/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{43}$/.test(token)) return null;
   const parts = token.split(".");
   if (parts.length !== 2) return null;
   const [body, signature] = parts;

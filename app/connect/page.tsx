@@ -41,6 +41,9 @@ export default function ConnectPage() {
                     <Icon name="arrowDown" size={14} />
                   </span>
                 </a>
+                <Link href="/connect/keys/" className="btn btnGhost">
+                  <Icon name="key" size={16} /> จัดการ API Key (เดโม)
+                </Link>
                 <Link href="/wiki/" className="btn btnGhost">
                   ลอง Wiki เดโม
                 </Link>
