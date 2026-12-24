@@ -37,6 +37,35 @@ async function fixture(extra = {}) {
   return { db, list, post, use, env, send, cookie };
 }
 const create = { action: "create", agent: "demo", scope: "read", days: 7 };
+test("all read and edit keys can read the protocol file, no agent can write it", async () => {
+  const { env, post, send, use } = await fixture();
+  const agent = "Hermes-openbot";
+  const path = "/api/wiki/AGENTS.md";
+  const issue = async (agent, scope) => (await (await post({...create, agent, scope})).json()).secret;
+  const editor = await issue(agent, "edit");
+  const other = await issue("Hermes", "edit");
+  const reader = await issue("reader", "read");
+  const access = [];
+  env.WIKI_BUCKET = {
+    get: async key => { access.push(key); return {etag:"abc", text: async () => "protocol"}; },
+    put: async key => { access.push("write:" + key); }
+  };
+  const res = await use(editor, path, "GET", undefined, agent);
+  assert.equal(res.status, 200);
+  assert.equal((await res.json()).content, "protocol");
+  assert.equal((await send(path, {Authorization:"Bearer " + editor})).status, 200);
+  assert.equal((await use(editor, path, "PUT", {content:"overwrite"}, agent)).status, 403);
+  assert.equal((await use(editor, "/api/wiki/%41GENTS.md", "PUT", {content:"overwrite"}, agent)).status, 400);
+  assert.equal((await use(editor, "/api/wiki/log.md", "GET", undefined, agent)).status, 400);
+  assert.equal((await use(other, path, "GET", undefined, "Hermes")).status, 200);
+  assert.equal((await use(reader, path, "GET", undefined, "reader")).status, 200);
+  assert.equal((await use(reader, path, "PUT", {content:"overwrite"}, "reader")).status, 403);
+  assert.equal((await use(other, path, "GET", undefined, agent)).status, 401);
+  assert.equal((await use(editor, path, "GET", undefined, "hermes")).status, 401);
+  assert.equal((await use(await issue(agent, "ingest"), path, "GET", undefined, agent)).status, 403);
+  assert.equal((await send(path, {})).status, 401);
+  assert.deepEqual(access, Array(4).fill("wiki/AGENTS.md"));
+});
 test("MFA belongs to one account and duplicate seeds or missing factors fail closed", async () => {
   const {env, send, cookie} = await fixture();
   const {accountTotp} = require("../.wrangler/rate-test/security/auth-state.js");

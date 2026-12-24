@@ -107,7 +107,8 @@ Cookie เป็น `HttpOnly; SameSite=Lax; Path=/` และจะเพิ่
 | `POST` | `/api/auth/logout` | ล้าง session และ OAuth cookies |
 | `GET` | `/api/wiki/index` | ดึง `wiki/index.md` + ตัวอย่าง Inbox |
 | `GET` | `/api/wiki/:path` | อ่านไฟล์ Markdown พร้อม `etag` |
-| `PUT` | `/api/wiki/:path` | เขียน/แก้ไขหน้า Wiki รองรับ `If-Match` และเขียน `wiki/log.md` อัตโนมัติ |
+| `GET` | `/api/wiki/AGENTS.md` | ทุกคีย์ Agent ที่มีสิทธิ์ read หรือ edit อ่านได้ ห้ามเขียน |
+| `PUT` | `/api/wiki/:path` | เขียน/แก้ไขหน้า Wiki ทั่วไป ยกเว้น AGENTS.md และ log.md รองรับ `If-Match` และเขียน `wiki/log.md` อัตโนมัติ |
 | `POST` | `/api/memory/ingest` | เก็บไฟล์ต้นทางลง `raw/` และสร้างงานใน Inbox ให้ Agent ได้ |
 | `POST` | `/api/agents/register` | ลงทะเบียน Agent และสร้าง `wiki/agents/<id>.md` |
 | `POST` | `/api/agents/send` | ส่งข้อความ/สั่งงานไปยัง Agent อื่นหรือ `broadcast` |
