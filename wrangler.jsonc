@@ -30,6 +30,7 @@
     "BURST_MODE": "enforce",
     "WIKI_PREFIX": "wiki/",
     "AUTH_MODE": "dual-auth",
+    "TOTP_ACCOUNT_EMAIL": "chan.agents@gmail.com",
     "ALLOWED_EMAILS": "chan.agents@gmail.com"
   }
 }

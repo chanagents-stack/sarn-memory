@@ -157,7 +157,7 @@ function KeyManager() {
       <div><h1>จัดการ API Key</h1><p>กำหนดว่าแต่ละ Agent เข้าถึงข้อมูลอะไรได้บ้าง</p></div>
       <button className={s.primary} onClick={() => open("create")}><Icon name="plus" /> สร้าง API Key</button>
     </div>
-    <div className={s.banner}><Icon name="info" /><span><b>คีย์ที่จัดการผ่านเว็บ</b> คีย์ร่วมเดิมยังใช้งานได้แยกต่างหาก เวลาใช้ล่าสุดอาจคลาดเคลื่อนประมาณ 1 นาที</span></div>
+    <div className={s.banner}><Icon name="info" /><span><b>คีย์ที่จัดการผ่านเว็บ</b> ใช้คีย์แยกตาม Agent และสิทธิ์ที่กำหนด ปิดคีย์ร่วมแล้ว เวลาใช้ล่าสุดอาจคลาดเคลื่อนประมาณ 1 นาที</span></div>
     <div className={s.bar}>
       <div className={s.tabs}>{filters.map((f, i) =>
         <button key={f} aria-pressed={filter === i} onClick={() => setFilter(i)}>{f} <span>{counts[i]}</span></button>)}</div>

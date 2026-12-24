@@ -13,7 +13,7 @@
 - บัญชี Cloudflare ที่เปิดใช้งาน Workers และ R2 แล้ว
 - Node.js 22+ และ pnpm
 - OAuth 2.0 Client ID (Web application) จาก Google Cloud Console (ถ้าต้องการให้มนุษย์ล็อกอินผ่านหน้าเว็บ)
-- แอป Authenticator (Google Authenticator, Authy, 1Password ฯลฯ) และ secret base32 สำหรับ TOTP (ถ้าต้องการบังคับ 2FA)
+- แอป Authenticator และ TOTP แยกบัญชี พร้อม D1 binding KEY_DB
 
 ## ขั้นตอน deploy
 
@@ -42,13 +42,14 @@ pnpm deploy:cf
 
 | ชื่อ | ประเภท | ค่า |
 | --- | --- | --- |
-| `AGENT_API_KEY` | Secret | คีย์สำหรับ Agent เรียก API ด้วย `Authorization: Bearer <key>` |
+| `AGENT_API_KEY` | Secret เก่า | ปฏิเสธเสมอ เก็บเฉพาะเพื่อย้อนเวอร์ชัน |
 | `GOOGLE_CLIENT_ID` | Secret | Client ID จาก Google Cloud Console |
 | `GOOGLE_CLIENT_SECRET` | Secret | Client Secret จาก Google Cloud Console |
 | `GOOGLE_REDIRECT_URI` | Var/Secret (ไม่บังคับ) | callback URL เต็ม เช่น `https://sarn-memory.<subdomain>.workers.dev/api/auth/google/callback`; ถ้าไม่ตั้งจะใช้ origin ของ Worker |
 | `SESSION_SECRET` | Secret | สุ่มอย่างน้อย 32 bytes (ใช้ลงนาม HMAC ของ session/OAuth cookie) |
 | `ALLOWED_EMAILS` | Var/Secret | รายการอีเมลที่อนุญาต คั่นด้วย comma (ยังรองรับชื่อเดิม `ALLOWED_GOOGLE_EMAILS`) |
-| `TOTP_SECRET_BASE32` | Secret (แนะนำ) | secret base32 สำหรับ TOTP 6 หลัก; ถ้าตั้งไว้ ขั้นตอน 2FA จะถูกบังคับทุกครั้ง |
+| `TOTP_SECRET_BASE32` | Secret | สำหรับบัญชีเดียวที่ระบุใน `TOTP_ACCOUNT_EMAIL` เท่านั้น |
+| `TOTP_SECRETS_JSON` | Secret | หลายบัญชีใช้ object จากอีเมลเป็น Base32 แยกคน ห้ามซ้ำกัน เมื่อกำหนดแล้วจะแทนที่ค่าแบบบัญชีเดียว |
 | `ALLOWED_ORIGIN` / `ALLOWED_ORIGINS` | Var (ไม่บังคับ) | รายการ Origin ที่อนุญาตให้เรียก API ข้ามโดเมน คั่นด้วย comma |
 | `DEV_ALLOW_ANONYMOUS` | Var (เฉพาะ dev) | ตั้ง `true` เพื่อข้าม auth เมื่อยังไม่ตั้ง secret — **ห้ามตั้งบน production** |
 
@@ -61,7 +62,6 @@ https://sarn-memory.<subdomain>.workers.dev/api/auth/google/callback
 ตั้ง secrets ด้วย Wrangler:
 
 ```bash
-npx wrangler secret put AGENT_API_KEY
 npx wrangler secret put GOOGLE_CLIENT_ID
 npx wrangler secret put GOOGLE_CLIENT_SECRET
 npx wrangler secret put SESSION_SECRET
@@ -85,14 +85,13 @@ node -e "const c=require('crypto');const a='ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';co
 
 ## ระบบตรวจสิทธิ์ (Dual Auth + TOTP)
 
-1. **Agent:** ส่ง `Authorization: Bearer <AGENT_API_KEY>` และ `X-Sarn-Agent-Id: <agent-id>`
+1. **Agent** ใช้ Bearer คีย์เฉพาะรายจากหน้า Keys และ X-Sarn-Agent-Id ตรงตามชื่อ
 2. **Human:** เปิด `GET /api/auth/google?next=/connect/` (หรือจากปุ่มบนหน้า `/connect/`) เพื่อเริ่ม Google OAuth 2.0 พร้อม state + PKCE (S256) โดยเก็บ state/verifier ใน signed HttpOnly cookie อายุ 10 นาที
 3. **Callback:** Worker แลก authorization code เป็น ID token ที่ Google, ตรวจ audience/issuer/expiry/email_verified และอีเมลว่าอยู่ใน `ALLOWED_EMAILS`
-   - ถ้าตั้ง `TOTP_SECRET_BASE32`: ออก session cookie ชั่วคราว (`mfa_verified=false`, อายุ 10 นาที) แล้ว redirect ไป `/connect/?auth=2fa_required`
-   - ถ้าไม่ได้ตั้ง TOTP: ออก session เต็มรูปแบบ (`mfa_verified=true`, อายุ 8 ชั่วโมง) แล้ว redirect ไป `next`
+   - ออก pending session อายุ 10 นาทีเมื่อบัญชีมี TOTP ที่ถูกต้อง
+   - ปฏิเสธบัญชีที่ไม่มี TOTP
 4. **2FA:** หน้า `/connect/` ส่ง `POST /api/auth/2fa/verify` พร้อม `{ "code": "123456" }` และ pending session cookie; Worker ตรวจ TOTP (RFC 6238, HMAC-SHA1, 30 วินาที, 6 หลัก, คลาดเคลื่อน ±1 step) พร้อมป้องกันรหัสซ้ำและจำกัดจำนวนครั้งที่กรอกผิด จากนั้นออก session เต็มรูปแบบ
-5. **Logout:** `POST /api/auth/logout` ล้าง cookie `sarn_session` และ `sarn_oauth`
-6. ถ้าไม่ได้ตั้ง `AGENT_API_KEY` และ `SESSION_SECRET` ระบบจะตอบ `503 auth_not_configured` (ไม่เปิดให้ anonymous โดยปริยาย)
+5. **Logout** เรียก POST /api/auth/logout เพื่อเพิกถอน session ใน D1 และล้าง cookie
 
 Cookie เป็น `HttpOnly; SameSite=Lax; Path=/` และจะเพิ่ม `Secure` เมื่อเปิดผ่าน HTTPS (บน `wrangler dev` ที่เป็น HTTP จะไม่ใส่ `Secure` เพื่อให้ทดสอบในเบราว์เซอร์ได้)
 
@@ -168,26 +167,26 @@ curl "$BASE/api/health"
 
 # 1. ลงทะเบียน Agent
 curl -X POST "$BASE/api/agents/register" \
-  -H "Authorization: Bearer $AGENT_API_KEY" \
+  -H "Authorization: Bearer $SARN_AGENT_KEY" \
   -H "X-Sarn-Agent-Id: research-01" \
   -H "Content-Type: application/json" \
   -d '{"name":"Research Specialist","model":"claude-3-7-sonnet","capabilities":["ingest","summarize","citation-check"]}'
 
 # 2. Ingest ไฟล์ต้นทางและสั่งงาน Agent
 curl -X POST "$BASE/api/memory/ingest" \
-  -H "Authorization: Bearer $AGENT_API_KEY" \
+  -H "Authorization: Bearer $SARN_AGENT_KEY" \
   -H "X-Sarn-Agent-Id: planner-01" \
   -H "Content-Type: application/json" \
   -d '{"filename":"agent-protocol-draft.md","content":"# Draft Protocol\n...","assign_to_agent":"research-01","note":"สกัด Concept หลัก"}'
 
 # 3. อ่าน Inbox
 curl "$BASE/api/agents/inbox" \
-  -H "Authorization: Bearer $AGENT_API_KEY" \
+  -H "Authorization: Bearer $SARN_AGENT_KEY" \
   -H "X-Sarn-Agent-Id: research-01"
 
 # 4. ล็อกอิน Google (เปิดในเบราว์เซอร์)
 #    $BASE/api/auth/google?next=/connect/
-#    หลัง callback ถ้ามี TOTP จะไปที่ /connect/?auth=2fa_required แล้วกรอกรหัส 6 หลัก
+#    หลัง callback กรอกรหัส 6 หลักที่ /connect/
 #    ตรวจสอบเซสชัน:
 curl "$BASE/api/auth/me" -b cookies.txt
 ```
@@ -198,22 +197,22 @@ curl "$BASE/api/auth/me" -b cookies.txt
 - [ ] เปิด `/wiki/` และ `/connect/` ได้
 - [ ] `GET /api/health` ตอบ `200` และ `"api": "active"`, `"google_oauth_configured": true`
 - [ ] ตั้ง secrets ครบและทดสอบ `/api/agents/register`, `/api/memory/ingest`, `/api/wiki/*`
-- [ ] ตั้ง `TOTP_SECRET_BASE32` แล้วทดสอบล็อกอิน Google → กรอกรหัส 6 หลัก → `/api/auth/me` แสดง `mfa_verified: true`
+- [ ] ตรวจ TOTP ของแต่ละบัญชีและทดสอบ Google → TOTP → /api/auth/me
 - [ ] อัปโหลด `wiki/AGENTS.md`, `wiki/index.md`, `wiki/log.md` ขึ้น R2 แล้ว
 
 ## ข้อจำกัดที่ต้องรู้
 
 - หน้าเว็บทั้งหมดเป็น static export — การแก้ไขในหน้า Wiki เดโมใน `/wiki/` ยังอยู่ในหน่วยความจำของเบราว์เซอร์เท่านั้น ยังไม่ได้ผูกกับ Agent API
-- Worker ใช้ R2 เป็นที่เก็บข้อมูลเพียงอย่างเดียว ไม่ต้องใช้ D1/KV
+- ก่อน deploy ให้ผูก KEY_DB และรัน cloudflare/agent-keys.sql กับ cloudflare/auth-state.sql ใน D1 ฐานเดียวกัน
 - `wiki/log.md` เขียนแบบ read-modify-write — เหมาะกับงาน Agent ปริมาณน้อยถึงกลาง
-- การป้องกัน TOTP replay และการจำกัดจำนวนครั้งที่กรอกผิดเก็บในหน่วยความจำของ Worker isolate (ไม่ shared ข้าม isolate) — signed pending session อายุ 10 นาทีและหน้าต่างเวลา ±1 step เป็นแนวป้องกันหลัก; หากต้องการ rate limit ระดับโลกให้ใช้ Durable Object หรือ KV เพิ่ม
+- D1 เก็บขั้นเวลา TOTP ที่ใช้แล้ว จำนวนครั้งที่ตรวจต่อบัญชี (8 ครั้งต่อ 5 นาที รีเซ็ตเมื่อสำเร็จ) และ session ที่ถูกเพิกถอน
 ## การแยกสิทธิ์และข้อจำกัดคำขอ
 
-คีย์ร่วม AGENT_API_KEY ยังรองรับระบบเดิม ผู้ถือคีย์ร่วมเลือกชื่อ Agent เองได้ หากต้องการแยกตัวตน ให้เตรียมคีย์สุ่มเฉพาะตัวอย่างน้อย 32 ไบต์ เข้ารหัสแบบ base64url แล้วจัดส่งผ่านช่องทางลับให้ครบก่อนเปลี่ยนระบบ ตั้ง Worker Secret ชื่อ AGENT_KEYS_JSON เป็น JSON object ที่จับคู่ชื่อ Agent กับคีย์ ห้ามใส่ใน vars หรือเก็บใน Git
+ใช้หน้า Keys เพื่อสร้างและเพิกถอนคีย์ราย Agent เลือก read, edit หรือ ingest คีย์ร่วมถูกปฏิเสธแม้ D1 ขัดข้อง
 
-เมื่อมี secret นี้ ระบบจะปิดการใช้คีย์ร่วมทันที ชื่อต้องตรงกับ X-Sarn-Agent-Id และห้ามใช้ broadcast คีย์ต้องไม่ซ้ำกันหรือซ้ำคีย์ร่วม หาก JSON เสีย ระบบปฏิเสธ Agent ทั้งหมด ให้แก้ secret และทดสอบ /api/auth/me ก่อนยกเลิกคีย์เดิม
+ถ้าใช้ Secret AGENT_KEYS_JSON ให้กำหนดชื่อ Agent เป็นคีย์ของ object โดยมีค่าเป็นคีย์เฉพาะรายแบบอ่านอย่างเดียว หรือ object ที่มี key และ scope ต้องส่ง X-Sarn-Agent-Id ให้ตรงชื่อ
 
-Agent อ่านและแก้ Inbox ของตนเองได้ อ่าน broadcast และโปรไฟล์อื่นได้ แต่แก้โปรไฟล์ได้เฉพาะของตนเอง หน้า Wiki ทั่วไปยังแชร์กัน การเอาอีเมลออกจากทั้ง ALLOWED_EMAILS และ ALLOWED_GOOGLE_EMAILS มีผลในคำขอถัดไป
+สิทธิ์ read และ edit ใช้กับ Wiki ทั่วไปเท่านั้น ยกเว้น Inbox โปรไฟล์ ไฟล์ระบบและไฟล์ซ่อน
 
 คำขอเปลี่ยนข้อมูลที่ใช้ sarn_session ต้องมี Origin ที่อนุญาต เพดาน JSON สำหรับ 2FA คือ 4 KiB งาน Agent 64 KiB หน้า Wiki 6 MiB และ ingest 16 MiB หากเกินจะได้ 413 แม้ไม่มี Content-Length
 

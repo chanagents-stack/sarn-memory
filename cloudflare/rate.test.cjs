@@ -23,12 +23,12 @@ function guarded() {
   } });
   const env = {
     RATE_MODE: "off", BURST_MODE: "enforce", BURST_LIMITER: binding(2), WRITE_LIMITER: binding(1),
-    WIKI_BUCKET: { async get() { reads++; return null; } }, AGENT_API_KEY: "test-key"
+    WIKI_BUCKET: { async get() { reads++; return null; } }, AGENT_KEYS_JSON: JSON.stringify(Object.fromEntries(Array.from({length:10},(_,i)=>["agent-"+i,{key:"x".repeat(40)+i,scope:"edit"}])))
   };
   async function send(i, path = "/api/wiki/index", method = "GET", authorized = true) {
     const req = new Request("https://local.test" + path, { method, headers: {
       "CF-Connecting-IP": "192.0.2." + i, "X-Sarn-Agent-Id": "agent-" + i,
-      ...(authorized && { Authorization: "Bearer test-key" })
+      ...(authorized && { Authorization: "Bearer "+"x".repeat(40)+i })
     } });
     return worker.fetch(req, env, { waitUntil() {} });
   }
@@ -110,12 +110,12 @@ async function run(mode, path = "/api/wiki/index", outcome = "deny", method = "G
   };
   const env = {
     RATE_MODE: mode, RATE_OBSERVER: binding("general"), AUTH_RATE_LIMITER: binding("login"),
-    AGENT_API_KEY: "test-key", WIKI_BUCKET: { async get() { reads++; return null; } },
+    AGENT_KEYS_JSON: JSON.stringify({"test-agent":"x".repeat(40)}), WIKI_BUCKET: { async get() { reads++; return null; } },
     ASSETS: { fetch: async () => new Response("asset") }
   };
   const request = new Request("https://local.test" + path + "?secret=hidden", {
     method, headers: {
-      ...(authorized && { Authorization: "Bearer test-key" }), "X-Sarn-Agent-Id": "test-agent",
+      ...(authorized && { Authorization: "Bearer "+"x".repeat(40) }), "X-Sarn-Agent-Id": "test-agent",
       "X-Forwarded-For": "192.0.2.9", ...(ip && { "CF-Connecting-IP": "192.0.2.1" })
     }
   });
