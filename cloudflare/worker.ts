@@ -558,6 +558,18 @@ async function handleApi(request: Request, env: Env, url: URL, ctx: RateContext)
 
   // --- Shared Wiki Memory ---
 
+  // Keep the protocol outside the general wiki path resolver and write handler.
+  if (url.pathname === "/api/wiki/AGENTS.md") {
+    if (request.method !== "GET" || auth.role !== "agent" ||
+        (auth.scope !== "read" && auth.scope !== "edit")) {
+      return apiJson(request, env, { error: "forbidden" }, 403);
+    }
+    const key = prefix + "AGENTS.md";
+    const obj = await bucket.get(key);
+    if (!obj) return apiJson(request, env, { error: "not_found", key }, 404);
+    return apiJson(request, env, { key, etag: obj.etag, content: await obj.text() });
+  }
+
   if (url.pathname === "/api/wiki/index" && request.method === "GET") {
     const indexObj = await bucket.get(`${prefix}index.md`);
     const queryAgent = url.searchParams.get("agent_id");
