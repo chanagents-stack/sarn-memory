@@ -5,7 +5,7 @@
  *   1. เสิร์ฟ static export ของ Next.js จาก binding `ASSETS`
  *   2. Shared Wiki Memory API บน R2 (`WIKI_BUCKET`) พร้อม optimistic locking ด้วย etag
  *   3. Agent-to-Agent (A2A) Communication ผ่าน wiki/agents และ wiki/inbox
- *   4. Auth: Agent Bearer Token (`AGENT_API_KEY`) หรือ Google OAuth 2.0 + TOTP 2FA
+ *   4. Auth: Scoped per-agent Bearer Token หรือ Google OAuth 2.0 + TOTP 2FA
  *      (session cookie ที่ลงนามด้วย HMAC)
  *
  * โมดูลที่เกี่ยวข้อง:
@@ -28,7 +28,8 @@ import {
   sanitizeStorageKey,
 } from "./middleware/path-guard";
 import { authenticateRequest, handleAuthRoutes } from "./routes/auth.routes";
-import { isValidTotpSecret, randomToken } from "./security/crypto-totp";
+import { accountTotp } from "./security/auth-state";
+import { randomToken } from "./security/crypto-totp";
 import { overloaded, shouldLimit, type RateContext } from "./middleware/rate-observe";
 import { readBoundedJson, BodyTooLarge } from "./middleware/body";
 
@@ -386,12 +387,19 @@ async function handleMcp(
 
   const messages = Array.isArray(payload) ? payload : [payload];
   const listing = messages.find((message) => isRecord(message) && message.method === "tools/list");
+  let listedScope: string | undefined;
   if (isRecord(listing)) {
     const auth = await authenticateRequest(request, env);
     if (!auth.ok) return mcpJson(request, env, rpcError(typeof listing.id === "string" || typeof listing.id === "number" ? listing.id : null, -32001, "Authentication required", { error: auth.error, message: auth.message }), auth.status);
+    listedScope = auth.scope;
   }
   const server = new McpServer({ name: "sarn-memory", version: "1.0.0" });
   for (const tool of MCP_TOOLS) {
+    if (listedScope) {
+      const allowed = listedScope === "ingest" ? ["memory_ingest"] :
+        listedScope === "edit" ? ["wiki_read","wiki_index","wiki_write"] : ["wiki_read","wiki_index"];
+      if (!allowed.includes(tool.name)) continue;
+    }
     const schema = tool.inputSchema as unknown as { properties: Record<string, { type: string; enum?: string[]; description?: string; items?: { type: string } }>; required?: string[] };
     const shape: Record<string, z.ZodType> = {};
     for (const [name, spec] of Object.entries(schema.properties)) {
@@ -487,11 +495,11 @@ async function handleApi(request: Request, env: Env, url: URL, ctx: RateContext)
       ok: true,
       service: "sarn-memory",
       auth: env.AUTH_MODE ?? "dual-auth",
-      auth_configured: Boolean(env.AGENT_KEYS_JSON || env.AGENT_API_KEY || env.SESSION_SECRET),
+      auth_configured: Boolean(env.AGENT_KEYS_JSON || env.KEY_DB || env.SESSION_SECRET),
       google_oauth_configured: Boolean(
         env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET && env.SESSION_SECRET,
       ),
-      totp_2fa_configured: isValidTotpSecret(env.TOTP_SECRET_BASE32),
+      totp_2fa_configured: [...listEnv(env.ALLOWED_EMAILS), ...listEnv(env.ALLOWED_GOOGLE_EMAILS)].some(email => accountTotp(env, email)),
       api: env.WIKI_BUCKET ? "active" : "r2-not-bound",
       storage: env.WIKI_BUCKET ? "r2-ready" : "r2-not-bound",
     });
@@ -509,6 +517,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx: RateContext)
   if (!auth.ok) {
     return apiJson(request, env, { error: auth.error, message: auth.message }, auth.status);
   }
+  if (auth.role === "agent" && !auth.scope) return apiJson(request, env, { error: "scope_forbidden" }, 403);
   if (auth.scope) {
     const wiki = url.pathname.startsWith("/api/wiki/");
     const permitted = auth.scope === "ingest"
@@ -529,15 +538,11 @@ async function handleApi(request: Request, env: Env, url: URL, ctx: RateContext)
       return apiJson(request, env, { error: "forbidden" }, 403);
     }
     if (request.method !== "GET") return apiJson(request, env, { error: "method_not_allowed" }, 405);
+    const admin = listEnv(env.KEY_ADMIN_EMAILS).some(email => email.toLowerCase() === actorId.toLowerCase());
     if (url.pathname === "/api/graph/page") {
       const slug = url.searchParams.get("page");
       if (!slug || slug.length > 200) return json({ error: "invalid_page" }, 400);
-      // System documents may include operator identities and internal instructions.
-      if ((slug === "log" || slug === "AGENTS") &&
-          !listEnv(env.KEY_ADMIN_EMAILS).some(email => email.toLowerCase() === actorId.toLowerCase())) {
-        return json({ error: "admin_required" }, 403);
-      }
-      const file = await graphFile(bucket, prefix, slug);
+      const file = await graphFile(bucket, prefix, admin, slug);
       if (!file) return json({ error: "not_found" }, 404);
       const maxBytes = 5 * 1024 * 1024;
       if (file.size > maxBytes) return json({ error: "too_large" }, 413);
@@ -548,7 +553,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx: RateContext)
         "cache-control": "private, no-store", "cross-origin-resource-policy": "same-origin",
       });
     }
-    return apiJson(request, env, await wikiGraph(bucket, prefix));
+    return apiJson(request, env, await wikiGraph(bucket, prefix, admin));
   }
 
   // --- Shared Wiki Memory ---
@@ -557,7 +562,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx: RateContext)
     const indexObj = await bucket.get(`${prefix}index.md`);
     const queryAgent = url.searchParams.get("agent_id");
     const inboxAgent = auth.role === "agent" ? auth.actor : queryAgent ? parseAgentId(queryAgent) : null;
-    const inboxObj = inboxAgent ? await bucket.get(`${prefix}inbox/${inboxAgent}.md`) : null;
+    const inboxObj = auth.role !== "agent" && inboxAgent ? await bucket.get(`${prefix}inbox/${inboxAgent}.md`) : null;
     return apiJson(request, env, {
       agent_id: inboxAgent,
       index_etag: indexObj?.etag ?? null,
@@ -573,15 +578,10 @@ async function handleApi(request: Request, env: Env, url: URL, ctx: RateContext)
       return apiJson(request, env, { error: "invalid_path", message: "Wiki path must be a safe relative .md path" }, 400);
     }
     const relativePath = r2Key.slice(prefix.length);
-    if (auth.role === "agent") {
-      const ownInbox = relativePath === `inbox/${actorId}.md` && actorId !== "broadcast";
-      const broadcastRead = relativePath === "inbox/broadcast.md" && request.method === "GET";
-      const otherInbox = relativePath.startsWith("inbox/") && !ownInbox && !broadcastRead;
-      const otherProfile = request.method === "PUT" && relativePath.startsWith("agents/") &&
-        relativePath !== `agents/${actorId}.md`;
-      if (otherInbox || otherProfile) {
-        return apiJson(request, env, { error: "forbidden" }, 403);
-      }
+    if (auth.role === "agent" && (/^(?:inbox|agents|raw)\//i.test(relativePath) ||
+        /^(?:AGENTS|log)\.md$/i.test(relativePath) ||
+        relativePath.split("/").some(part => /^[._]/.test(part)))) {
+      return apiJson(request, env, { error: "forbidden" }, 403);
     }
 
     if (request.method === "GET") {

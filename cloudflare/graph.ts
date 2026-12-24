@@ -2,13 +2,13 @@ import type { R2Bucket } from "./types";
 import { sanitizeStorageKey } from "./middleware/path-guard";
 
 // Keep R2 requests, memory and response size bounded per graph load.
-async function graphFiles(bucket: R2Bucket, prefix: string) {
+async function graphFiles(bucket: R2Bucket, prefix: string, admin: boolean) {
   const listing = await bucket.list({ prefix, limit: 256 });
   const eligible = listing.objects.filter(({ key }) => {
     const path = key.slice(prefix.length);
     return key.startsWith(prefix) && !/^(?:agents|inbox|raw)\//i.test(path) &&
       !path.split("/").some(part => /^[._]/.test(part)) &&
-      (path === "AGENTS.md" || path === "log.md" || sanitizeStorageKey(prefix, path) === key);
+      (/^(AGENTS|log)\.md$/i.test(path) ? admin : sanitizeStorageKey(prefix, path) === key);
   });
   const files = eligible.slice(0, 36);
   return { files, truncated: Boolean(listing.truncated || eligible.length > files.length) };
@@ -16,13 +16,13 @@ async function graphFiles(bucket: R2Bucket, prefix: string) {
 
 // Resolve a selection against the same filtered listing as the graph. Never
 // use a client-provided path as an R2 key.
-export async function graphFile(bucket: R2Bucket, prefix: string, slug: string) {
-  const { files } = await graphFiles(bucket, prefix);
+export async function graphFile(bucket: R2Bucket, prefix: string, admin: boolean, slug: string) {
+  const { files } = await graphFiles(bucket, prefix, admin);
   return files.find(({key}) => key.slice(prefix.length, -3) === slug);
 }
 
-export async function wikiGraph(bucket: R2Bucket, prefix: string) {
-  const { files, truncated } = await graphFiles(bucket, prefix);
+export async function wikiGraph(bucket: R2Bucket, prefix: string, admin: boolean) {
+  const { files, truncated } = await graphFiles(bucket, prefix, admin);
   const pages = files.map(({ key }) => key.slice(prefix.length, -3));
   const paths = new Map<string, number>();
   const aliases = new Map<string, number>();

@@ -1,0 +1,2 @@
+CREATE TABLE IF NOT EXISTS auth_mfa (account TEXT PRIMARY KEY, attempts INTEGER NOT NULL, reset_at INTEGER NOT NULL, last_step INTEGER);
+CREATE TABLE IF NOT EXISTS revoked_sessions (id TEXT PRIMARY KEY, expires_at INTEGER NOT NULL);

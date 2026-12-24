@@ -23,16 +23,29 @@ test("per-agent keys replace shared credentials and reject invalid configuration
 test("anonymous development access is unavailable on public hosts", async () => {
   const { env, send } = fixture();
   delete env.AGENT_API_KEY;
+  delete env.AGENT_KEYS_JSON;
+  delete env.KEY_DB;
   delete env.SESSION_SECRET;
   env.DEV_ALLOW_ANONYMOUS = "true";
   assert.equal((await send("/api/wiki/index", "GET", {})).status, 503);
 });
-const agent = { Authorization: "Bearer local", "X-Sarn-Agent-Id": "alpha" };
+const agent = { Authorization: "Bearer " + "a".repeat(40), "X-Sarn-Agent-Id": "alpha" };
 function fixture() {
   const calls = [];
+  const db = new (require("node:sqlite").DatabaseSync)(":memory:");
+  db.exec(require("node:fs").readFileSync(__dirname + "/auth-state.sql","utf8"));
   const env = {
     RATE_MODE: "off", AGENT_API_KEY: "local", SESSION_SECRET: "test-secret",
-    ALLOWED_EMAILS: "member@example.org",
+    ALLOWED_EMAILS: "member@example.org", TOTP_ACCOUNT_EMAIL: "member@example.org",
+    TOTP_SECRET_BASE32: "JBSWY3DPEHPK3PXP",
+    AGENT_KEYS_JSON:JSON.stringify({alpha:{key:"a".repeat(40),scope:"edit"}}),
+    KEY_DB:{prepare(sql){
+      const stmt = db.prepare(sql);
+      let args = [];
+      return { bind(...a) { args = a; return this; },
+        first: async () => stmt.get(...args) || null,
+        run: async () => ({ meta: stmt.run(...args) }) };
+    }},
     WIKI_BUCKET: {
       async get(key) { calls.push(key); return { etag: "1", text: async () => "test" }; },
       async put(key) { calls.push(key); return { etag: "2" }; }
@@ -47,7 +60,7 @@ function fixture() {
 test("only signed-in humans can view the read-only wiki graph", async () => {
   const {env, send, calls} = fixture();
   const auth = async verified => ({ Cookie: "sarn_session=" + await signToken({
-    sub: env.ALLOWED_EMAILS, google_sub: "human", exp: Date.now()+60000, mfa_verified: verified
+    sub: env.ALLOWED_EMAILS, google_sub: "human", totp_at:Date.now(), exp: Date.now()+60000, mfa_verified: verified
   }, env.SESSION_SECRET) });
   const signed = await auth(true);
   assert.equal((await send("/api/graph","GET",{})).status,401);
@@ -64,15 +77,18 @@ test("only signed-in humans can view the read-only wiki graph", async () => {
   };
   const res = await send("/api/graph","GET",signed);
   assert.match(res.headers.get("cache-control"), /no-store/);
-  assert.deepEqual(await res.json(),{pages:["index","notes/test","log"],edges:[[0,1],[1,0],[2,0]],partial:false});
-  assert.equal(calls.length,3);
+  assert.deepEqual(await res.json(),{pages:["index","notes/test"],edges:[[0,1],[1,0]],partial:false});
+  assert.equal(calls.length,2);
+  env.KEY_ADMIN_EMAILS = env.ALLOWED_EMAILS;
+  const admin = await send("/api/graph","GET",signed);
+  assert.deepEqual((await admin.json()).pages,["index","notes/test","log"]);
 });
 
 test("graph reader returns only a selected, visible document to a verified human", async () => {
   const { env, send, calls } = fixture();
   const target = "/api/graph/page?page=";
   const session = async verified => ({Cookie: "sarn_session=" + await signToken({
-    sub:env.ALLOWED_EMAILS, google_sub:"human", mfa_verified:verified, exp:Date.now()+60000
+    sub:env.ALLOWED_EMAILS, google_sub:"human", totp_at:Date.now(), mfa_verified:verified, exp:Date.now()+60000
   },env.SESSION_SECRET)});
   const signed = await session(true);
   const path = target+"notes%2Ftest";
@@ -88,7 +104,7 @@ test("graph reader returns only a selected, visible document to a verified human
     assert.equal((await send(target+encodeURIComponent(name),"GET",signed)).status,404);
   }
   assert.equal((await send(target+"big","GET",signed)).status,413);
-  for (const name of ["log","AGENTS"]) assert.equal((await send(target+name,"GET",signed)).status,403);
+  for (const name of ["log","AGENTS"]) assert.equal((await send(target+name,"GET",signed)).status,404);
   assert.deepEqual(calls,[]);
   const response = await send(path,"GET",signed);
   assert.equal(response.status,200);
@@ -113,7 +129,7 @@ test("public requests cannot read or write production files", async () => {
 test("simulator is static even for authenticated visitors", async () => {
   const { env, send, calls } = fixture();
   env.ASSETS = { fetch: async () => new Response("static") };
-  const token = await signToken({ sub: env.ALLOWED_EMAILS, exp: Date.now() + 60000, mfa_verified: true }, env.SESSION_SECRET);
+  const token = await signToken({ sub: env.ALLOWED_EMAILS, google_sub:"human", totp_at:Date.now(), exp: Date.now() + 60000, mfa_verified: true }, env.SESSION_SECRET);
   const headers = { Cookie: "sarn_session=" + token, Origin: base, Referer: base + "/wiki/?demo" };
   assert.equal(await (await send("/wiki/", "GET", headers)).text(), "static");
   assert.equal((await send("/wiki/test.md", "PUT", headers, "demo")).status, 405);
@@ -124,7 +140,7 @@ test("simulator is static even for authenticated visitors", async () => {
   assert.deepEqual(calls, []);
 });
 
-test("wiki access follows agent inbox and profile ownership", async () => {
+test("wiki scopes exclude private and system files", async () => {
   const { send, calls } = fixture();
   for (const [method, path] of [["GET", "inbox/beta.md"], ["PUT", "inbox/beta.md"],
     ["PUT", "agents/beta.md"], ["PUT", "inbox/broadcast.md"]]) {
@@ -132,16 +148,19 @@ test("wiki access follows agent inbox and profile ownership", async () => {
   }
   assert.equal((await send("/api/wiki/inbox%2Fbeta.md")).status, 400);
   assert.deepEqual(calls, []);
-  for (const path of ["inbox/alpha.md", "agents/beta.md", "inbox/broadcast.md"]) {
-    assert.equal((await send("/api/wiki/" + path)).status, 200);
+  for (const path of ["inbox/alpha.md", "agents/beta.md", "inbox/broadcast.md","raw/private.md","_write/a.md","notes/.hidden.md"]) {
+    assert.equal((await send("/api/wiki/" + path)).status, 403);
   }
   assert.equal((await send("/api/wiki/inbox/alpha.md", "PUT", { ...agent, "If-Match": "1" },
-    JSON.stringify({ content: "งานของฉัน" }))).status, 200);
+    JSON.stringify({ content: "งานของฉัน" }))).status, 403);
+  assert.deepEqual(calls, []);
+  const index = await send("/api/wiki/index?agent_id=alpha");
+  assert.equal((await index.json()).inbox_preview,null);
 });
 
 test("cookie sessions lose access when the account leaves the allowlist", async () => {
   const { env, send, calls } = fixture();
-  const token = await signToken({ sub: env.ALLOWED_EMAILS, exp: Date.now() + 60000, mfa_verified: true }, env.SESSION_SECRET);
+  const token = await signToken({ sub: env.ALLOWED_EMAILS, google_sub:"human", totp_at:Date.now(), exp: Date.now() + 60000, mfa_verified: true }, env.SESSION_SECRET);
   const headers = { Cookie: "sarn_session=" + token };
   assert.equal((await send("/api/auth/me", "GET", headers)).status, 200);
   env.ALLOWED_EMAILS = "other@example.org";
@@ -166,7 +185,7 @@ test("cookie writes require trusted browser origin and preflight still works", a
 
 test("limits JSON by wire bytes even when length is unknown", async () => {
   const { send, calls } = fixture();
-  const res = await send("/api/agents/register", "POST", agent, "x".repeat(65537));
+  const res = await send("/api/wiki/test.md", "PUT", agent, "x".repeat(6*1024*1024+1));
   assert.equal(res.status, 413);
   assert.deepEqual(calls, []);
   const bytes = new TextEncoder().encode(JSON.stringify("ไทย"));

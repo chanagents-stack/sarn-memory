@@ -44,9 +44,9 @@ Worker เปิด endpoint `/api/mcp` ด้วย `@modelcontextprotocol/serv
 
 - ตั้งค่า MCP client ให้ใช้ URL `https://<worker-host>/api/mcp`
 - ส่ง `Accept: application/json, text/event-stream` และ `Content-Type: application/json`
-- ใช้ Bearer token/agent id เดิมของ Agent API (`Authorization` และ `X-Sarn-Agent-Id`) และให้ MCP client ใช้ credential ที่มีอยู่แล้วเท่านั้น
+- ใช้ Bearer token เฉพาะ Agent และ X-Sarn-Agent-Id ที่ตรงกับชื่อ Agent
 - การเรียก tool จะผ่าน auth, scope, rate limit, path/agent validation และ optimistic locking เดิมของ `/api/*` ไม่ขยายสิทธิ์
-- Tool ที่เปิดใช้: `wiki_read`, `wiki_write`, `wiki_index`, `memory_ingest`, `agent_register`, `agent_send`, `agent_inbox`
+- read ใช้ wiki_read และ wiki_index ได้ ส่วน edit เพิ่ม wiki_write และ ingest ใช้เฉพาะ memory_ingest
 
 ตัวอย่าง legacy handshake `2025-06-18` (แทน `<existing-agent-token>` ด้วย token ที่มีอยู่แล้ว):
 

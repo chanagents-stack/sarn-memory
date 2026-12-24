@@ -59,19 +59,23 @@ export interface Env extends RateConfig {
   ALLOWED_GOOGLE_EMAILS?: string;
   /** Base32 secret for Google Authenticator / Authy / 1Password (RFC 6238). */
   TOTP_SECRET_BASE32?: string;
+  TOTP_ACCOUNT_EMAIL?: string;
+  TOTP_SECRETS_JSON?: string;
 
   /** Local development only. Never enable on production. */
   DEV_ALLOW_ANONYMOUS?: string;
 }
 
 export interface SessionPayload {
+  sid?: string;
+  factor?: string;
   totp_at?: number;
   /** Actor id — the verified Google email address (lowercase). */
   sub: string;
   google_sub?: string;
   name?: string;
   picture?: string;
-  /** true only after TOTP 2FA has been completed (or when TOTP is disabled). */
+  /** true only after TOTP 2FA has been completed. */
   mfa_verified: boolean;
   /** Where to send the browser after login / 2FA. */
   next?: string;

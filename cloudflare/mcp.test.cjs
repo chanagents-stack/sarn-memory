@@ -6,7 +6,7 @@ const { sha256Base64Url } = require("../.wrangler/rate-test/security/crypto-totp
 const origin = "https://local.test";
 const endpoint = "/api/mcp";
 const agent = {
-  Authorization: "Bearer local",
+  Authorization: "Bearer "+"a".repeat(40),
   "X-Sarn-Agent-Id": "alpha",
   Accept: "application/json, text/event-stream",
   "Content-Type": "application/json",
@@ -16,7 +16,7 @@ function fixture() {
   const calls = [];
   const env = {
     RATE_MODE: "off",
-    AGENT_API_KEY: "local",
+    AGENT_KEYS_JSON: JSON.stringify({alpha:{key:"a".repeat(40),scope:"edit"}}),
     WIKI_BUCKET: {
       async get(key) {
         calls.push(["get", key]);
@@ -91,7 +91,7 @@ test("tools list and calls preserve existing authentication", async () => {
 
   const list = await rpc(send, "tools/list");
   assert.equal(list.response.status, 200);
-  assert.ok(list.body.result.tools.some((tool) => tool.name === "wiki_read"));
+  assert.deepEqual(list.body.result.tools.map(tool=>tool.name).sort(),["wiki_index","wiki_read","wiki_write"]);
 
   const read = await rpc(send, "tools/call", {
     name: "wiki_read",
@@ -159,6 +159,8 @@ test("managed key scopes remain enforced by MCP tool calls", async () => {
     Accept: agent.Accept,
     "Content-Type": agent["Content-Type"],
   };
+  const list = await rpc(send, "tools/list", {}, headers);
+  assert.deepEqual(list.body.result.tools.map(tool=>tool.name).sort(), ["wiki_index","wiki_read"]);
   const response = await rpc(send, "tools/call", {
     name: "wiki_write",
     arguments: { path: "notes/test.md", content: "blocked" },

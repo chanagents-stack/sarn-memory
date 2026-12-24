@@ -2,7 +2,7 @@ import type { AuthResult, Env, KeyScope, SessionPayload } from "../types";
 import { parseAgentId, listEnv } from "../middleware/path-guard";
 import { overloaded } from "../middleware/rate-observe";
 import { BodyTooLarge, readBoundedJson } from "../middleware/body";
-import { hmacSign, isValidTotpSecret, randomToken, sha256Base64Url, timingSafeEqual } from "../security/crypto-totp";
+import { hmacSign, randomToken, sha256Base64Url, timingSafeEqual } from "../security/crypto-totp";
 
 type Row = {
   id: string; agent: string; scope: KeyScope; expires_at: number;
@@ -50,7 +50,7 @@ export async function managedAuth(request: Request, env: Env, token: string): Pr
 
 export async function manageKeys(req: Request, env: Env, session: SessionPayload | null): Promise<Response> {
   if (req.headers.has("Authorization") || !session) return reply({ error: "login_required" }, 401);
-  if (!env.SESSION_SECRET || !isValidTotpSecret(env.TOTP_SECRET_BASE32) || !session.google_sub ||
+  if (!env.SESSION_SECRET || !session.google_sub ||
       !listEnv(env.KEY_ADMIN_EMAILS).some(a => a.toLowerCase() === session.sub.toLowerCase())) {
     return reply({ error: "admin_required" }, 403);
   }

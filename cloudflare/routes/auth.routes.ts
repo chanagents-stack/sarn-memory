@@ -8,7 +8,6 @@
 import type { AuthResult, Env, OAuthFlowPayload, SessionPayload } from "../types";
 import { buildCorsHeaders, listEnv, parseAgentId } from "../middleware/path-guard";
 import {
-  isValidTotpSecret,
   randomToken,
   sha256Base64Url,
   signToken,
@@ -17,6 +16,7 @@ import {
   verifyTotp,
 } from "../security/crypto-totp";
 
+import { accountTotp, consumeStep, factorId, maxAttempts, reserveAttempt, revoke, revoked, sessionId } from "../security/auth-state";
 import { overloaded } from "../middleware/rate-observe";
 import { managedAuth, manageKeys } from "./keys.routes";
 import { readBoundedJson, BodyTooLarge } from "../middleware/body";
@@ -29,15 +29,6 @@ const OAUTH_FLOW_TTL_SECONDS = 10 * 60;
 const TOTP_PERIOD_SECONDS = 30;
 const TOTP_DIGITS = 6;
 const TOTP_WINDOW_STEPS = 1;
-const TOTP_REPLAY_TTL_MS = (TOTP_WINDOW_STEPS * 2 + 1) * TOTP_PERIOD_SECONDS * 1000;
-const MAX_2FA_FAILURES = 8;
-const FAILURE_WINDOW_MS = 5 * 60 * 1000;
-
-// Per-isolate replay/rate-limit protection. Cloudflare may run multiple
-// isolates; the signed short-lived pending session + TOTP time window remain
-// the primary controls.
-const usedTotpSteps = new Map<string, number>();
-const failed2faAttempts = new Map<string, { count: number; resetAt: number }>();
 
 function baseHeaders(extra: Record<string, string> = {}): Record<string, string> {
   return {
@@ -158,55 +149,41 @@ function oauthError(
   return jsonFor(request, env, { error: code, message }, status);
 }
 
-function agentKey(env: Env, id: string | null): string | undefined {
-  if (env.AGENT_KEYS_JSON === undefined) return env.AGENT_API_KEY;
-  // An invalid map must never silently reactivate the shared credential.
-  if (!id || id === "broadcast") return undefined;
+function agentKey(env: Env, id: string) {
+  if (!env.AGENT_KEYS_JSON || id === "broadcast") return;
   try {
     const keys = JSON.parse(env.AGENT_KEYS_JSON);
-    if (!keys || typeof keys !== "object" || Array.isArray(keys)) return undefined;
+    if (!keys || typeof keys !== "object" || Array.isArray(keys)) return;
     const seen = new Set<string>();
-    for (const [name, key] of Object.entries(keys)) {
+    let found: { key: string; scope: "read" | "edit" | "ingest" } | undefined;
+    for (const [name, value] of Object.entries(keys)) {
+      const item = typeof value === "string" ? {key:value,scope:"read"} : value;
+      if (!item || typeof item !== "object" || !("key" in item) || !("scope" in item)) return;
+      const {key, scope} = item;
       if (parseAgentId(name) !== name || name === "broadcast" || typeof key !== "string" ||
-          key.length < 32 || /\s/.test(key) || seen.has(key) || key === env.AGENT_API_KEY) return undefined;
+          key.length < 32 || key.length > 8192 || /\s/.test(key) || seen.has(key) ||
+          key.startsWith("sarn_v1_") || key === env.AGENT_API_KEY ||
+          (scope !== "read" && scope !== "edit" && scope !== "ingest")) return;
       seen.add(key);
+      if (id === name) found = {key, scope};
     }
-    return Object.prototype.hasOwnProperty.call(keys, id) ? keys[id] : undefined;
-  } catch {
-    return undefined;
-  }
+    return found;
+  } catch { return; }
 }
 
 async function verifyAgentAuth(request: Request, env: Env): Promise<AuthResult | null> {
   const header = request.headers.get("Authorization");
-  if (!header || !header.startsWith("Bearer ")) return null;
+  if (header === null) return null;
+  const denied: AuthResult = { ok:false, status:401, error:"unauthorized", message:"Agent access denied", actor:"",role:"none" };
+  if (!header.startsWith("Bearer ")) return denied;
   const token = header.slice(7).trim();
-  if (token.startsWith("sarn_v1_") && (!env.AGENT_API_KEY || !timingSafeEqual(token, env.AGENT_API_KEY))) {
-    return managedAuth(request, env, token);
-  }
+  if (!token || token.length > 8192 || (env.AGENT_API_KEY && timingSafeEqual(token,env.AGENT_API_KEY))) return denied;
+  if (token.startsWith("sarn_v1_")) return managedAuth(request, env, token);
   const agentId = parseAgentId(request.headers.get("X-Sarn-Agent-Id"));
-  const expected = agentKey(env, agentId);
-  if (!expected || token.length > 8192 || !timingSafeEqual(token, expected)) {
-    return {
-      ok: false,
-      status: 401,
-      error: "unauthorized",
-      message: "Invalid or missing Authorization Bearer token",
-      actor: "",
-      role: "none",
-    };
-  }
-  if (!agentId) {
-    return {
-      ok: false,
-      status: 400,
-      error: "invalid_agent_id",
-      message: "X-Sarn-Agent-Id must match ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$",
-      actor: "",
-      role: "none",
-    };
-  }
-  return { ok: true, actor: agentId, role: "agent" };
+  if (!agentId) return denied;
+  const expected = agentKey(env,agentId);
+  if (!expected || !timingSafeEqual(token,expected.key)) return denied;
+  return { ok:true, actor:agentId, role:"agent", scope:expected.scope };
 }
 
 async function readSession(request: Request, env: Env): Promise<SessionPayload | null> {
@@ -216,28 +193,18 @@ async function readSession(request: Request, env: Env): Promise<SessionPayload |
   const payload = await verifyToken<SessionPayload>(raw, env.SESSION_SECRET);
   if (!payload || typeof payload.sub !== "string" || !payload.sub) return null;
   if (!allowedEmails(env).includes(payload.sub.toLowerCase())) return null;
-  if (typeof payload.mfa_verified !== "boolean") return null;
+  if (typeof payload.mfa_verified !== "boolean" || !payload.google_sub) return null;
+  if (payload.mfa_verified && (!payload.totp_at || payload.totp_at > Date.now())) return null;
+  const seed = accountTotp(env, payload.sub);
+  if (!seed) return null;
+  if (payload.factor) {
+    if (payload.factor !== await factorId(seed, env)) return null;
+  } else if (env.TOTP_SECRETS_JSON !== undefined || !payload.mfa_verified) {
+    // Only existing sessions verified with the pinned single-account seed migrate.
+    return null;
+  }
+  if (await revoked(payload, env)) return null;
   return payload;
-}
-
-function pruneReplayState(now: number): void {
-  for (const [key, expiresAt] of usedTotpSteps) {
-    if (expiresAt <= now) usedTotpSteps.delete(key);
-  }
-  for (const [key, state] of failed2faAttempts) {
-    if (state.resetAt <= now) failed2faAttempts.delete(key);
-  }
-}
-
-function record2faFailure(email: string, now: number): number {
-  const current = failed2faAttempts.get(email);
-  const next =
-    !current || current.resetAt <= now
-      ? { count: 1, resetAt: now + FAILURE_WINDOW_MS }
-      : { count: current.count + 1, resetAt: current.resetAt };
-  failed2faAttempts.set(email, next);
-  if (failed2faAttempts.size > 1000) pruneReplayState(now);
-  return next.count;
 }
 
 async function handleGoogleLogin(request: Request, env: Env, url: URL): Promise<Response> {
@@ -257,13 +224,8 @@ async function handleGoogleLogin(request: Request, env: Env, url: URL): Promise<
       503,
     );
   }
-  if (env.TOTP_SECRET_BASE32?.trim() && !isValidTotpSecret(env.TOTP_SECRET_BASE32)) {
-    return jsonFor(
-      request,
-      env,
-      { error: "totp_misconfigured", message: "TOTP_SECRET_BASE32 must be valid base32" },
-      503,
-    );
+  if (!env.KEY_DB || !allowedEmails(env).some(email => accountTotp(env, email))) {
+    return jsonFor(request, env, {error:"totp_misconfigured", message:"MFA is required"}, 503);
   }
 
   const redirectUri = googleRedirectUri(env, url);
@@ -440,32 +402,27 @@ async function handleGoogleCallback(request: Request, env: Env, url: URL): Promi
     );
   }
 
-  const totpSecret = env.TOTP_SECRET_BASE32?.trim();
-  if (totpSecret && !isValidTotpSecret(totpSecret)) {
-    return oauthError(
-      request,
-      env,
-      "totp_misconfigured",
-      "TOTP_SECRET_BASE32 must be valid base32",
-      503,
-    );
+  const totpSecret = accountTotp(env, email);
+  if (!totpSecret || !env.KEY_DB) {
+    return oauthError(request, env, "totp_misconfigured", "Account MFA is required", 403);
   }
-  const requires2fa = Boolean(totpSecret);
   const now = Date.now();
-  const ttlSeconds = requires2fa ? PENDING_2FA_TTL_SECONDS : SESSION_TTL_SECONDS;
+  const ttlSeconds = PENDING_2FA_TTL_SECONDS;
   const next = safeNextPath(flow.next || "/");
   const session: SessionPayload = {
     sub: email,
     google_sub: info.sub,
     name: typeof info.name === "string" ? info.name : undefined,
     picture: typeof info.picture === "string" ? info.picture : undefined,
-    mfa_verified: !requires2fa,
+    sid: randomToken(),
+    factor: await factorId(totpSecret,env),
+    mfa_verified: false,
     next,
     iat: now,
     exp: now + ttlSeconds * 1000,
   };
   const sessionToken = await signToken(session, env.SESSION_SECRET);
-  const target = requires2fa ? "/connect/?auth=2fa_required#auth" : next;
+  const target = "/connect/?auth=2fa_required#auth";
   const headers = new Headers(baseHeaders({ location: target }));
   headers.append(
     "set-cookie",
@@ -554,34 +511,17 @@ async function handleTwoFactorVerify(request: Request, env: Env): Promise<Respon
     });
   }
 
-  const totpSecret = env.TOTP_SECRET_BASE32?.trim();
-  if (!totpSecret) {
-    return jsonFor(
-      request,
-      env,
-      { error: "totp_not_configured", message: "TOTP 2FA is not configured on this Worker" },
-      503,
-    );
-  }
-  if (!isValidTotpSecret(totpSecret)) {
-    return jsonFor(
-      request,
-      env,
-      { error: "totp_misconfigured", message: "TOTP_SECRET_BASE32 must be valid base32" },
-      503,
-    );
-  }
+  const totpSecret = accountTotp(env, session.sub);
+  if (!totpSecret) return jsonFor(request, env, {error:"totp_misconfigured"}, 403);
 
   if (await overloaded(env, "mfa")) {
     return jsonFor(request, env, { error: "rate_limited" }, 429, { "retry-after": "10" });
   }
   const email = session.sub.toLowerCase();
   const now = Date.now();
-  if (failed2faAttempts.size > 1000 || usedTotpSteps.size > 1000) pruneReplayState(now);
-
-  const failure = failed2faAttempts.get(email);
-  if (failure && failure.resetAt > now && failure.count >= MAX_2FA_FAILURES) {
-    const retryAfter = Math.max(1, Math.ceil((failure.resetAt - now) / 1000));
+  const attempt = await reserveAttempt(env, email, now);
+  if (attempt.retryAfter) {
+    const retryAfter = attempt.retryAfter;
     return jsonFor(
       request,
       env,
@@ -641,8 +581,7 @@ async function handleTwoFactorVerify(request: Request, env: Env): Promise<Respon
     window: TOTP_WINDOW_STEPS,
   });
   if (!result.valid || typeof result.step !== "number") {
-    const count = record2faFailure(email, now);
-    const remaining = Math.max(0, MAX_2FA_FAILURES - count);
+    const remaining = Math.max(0, maxAttempts - attempt.attempts);
     return jsonFor(
       request,
       env,
@@ -655,9 +594,7 @@ async function handleTwoFactorVerify(request: Request, env: Env): Promise<Respon
     );
   }
 
-  const replayKey = `${email}:${result.step}`;
-  const replayExpiry = usedTotpSteps.get(replayKey);
-  if (replayExpiry !== undefined && replayExpiry > now) {
+  if (!await consumeStep(env, attempt.account, result.step)) {
     return jsonFor(
       request,
       env,
@@ -665,11 +602,13 @@ async function handleTwoFactorVerify(request: Request, env: Env): Promise<Respon
       401,
     );
   }
-  usedTotpSteps.set(replayKey, now + TOTP_REPLAY_TTL_MS);
-  failed2faAttempts.delete(email);
-
+  if (!stepUp && !await revoke(session, env)) {
+    return jsonFor(request, env, { error:"mfa_session_required" }, 401);
+  }
   const fullSession: SessionPayload = {
     ...session,
+    sid: stepUp ? await sessionId(session, env) : randomToken(),
+    factor: await factorId(totpSecret, env),
     totp_at: now,
     mfa_verified: true,
     iat: stepUp ? session.iat : now,
@@ -692,7 +631,9 @@ async function handleTwoFactorVerify(request: Request, env: Env): Promise<Respon
   );
 }
 
-function handleLogout(request: Request, env: Env): Response {
+async function handleLogout(request: Request, env: Env): Promise<Response> {
+  const session = await readSession(request, env);
+  if (session) await revoke(session, env);
   const secure = isSecureRequest(request);
   const headers = new Headers(
     baseHeaders({
@@ -724,10 +665,10 @@ export async function authenticateRequest(request: Request, env: Env): Promise<A
     return { ok: true, actor: session.sub, role: "human" };
   }
 
-  const unconfigured = !env.AGENT_API_KEY && env.AGENT_KEYS_JSON === undefined && !env.SESSION_SECRET;
+  const unconfigured = !env.KEY_DB && env.AGENT_KEYS_JSON === undefined && !env.SESSION_SECRET;
   if (unconfigured && env.DEV_ALLOW_ANONYMOUS === "true" && ["localhost", "127.0.0.1", "[::1]"].includes(new URL(request.url).hostname)) {
     const agentId = parseAgentId(request.headers.get("X-Sarn-Agent-Id")) || "dev-agent";
-    return { ok: true, actor: agentId, role: "agent" };
+    return { ok: true, actor: agentId, role: "agent", scope: "read" };
   }
 
   if (unconfigured) {
@@ -735,7 +676,7 @@ export async function authenticateRequest(request: Request, env: Env): Promise<A
       ok: false,
       status: 503,
       error: "auth_not_configured",
-      message: "Set AGENT_API_KEY and/or SESSION_SECRET before enabling the SARN API",
+      message: "Configure per-agent credentials or browser authentication",
       actor: "",
       role: "none",
     };
