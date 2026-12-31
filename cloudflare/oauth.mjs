@@ -344,14 +344,18 @@ return {
       result = error(503,"Service unavailable");
     }
     const res = new Response(result.body,result);
-    if (production) res.headers.set("Strict-Transport-Security","max-age=86400");
+    if (production) res.headers.set("Strict-Transport-Security","max-age=31536000; includeSubDomains");
     res.headers.set("Permissions-Policy","camera=(), microphone=(), geolocation=(), payment=(), usb=()");
     res.headers.set("X-Content-Type-Options","nosniff");
     const hashes = res.headers.get("X-Sarn-Script-Hashes");
     res.headers.delete("X-Sarn-Script-Hashes");
-    const policy = res.headers.get("Content-Security-Policy-Report-Only");
-    if (!api && hashes && policy) {
-      res.headers.set("Content-Security-Policy-Report-Only",policy.replace("script-src 'self'", "script-src 'self' " + hashes));
+    if (!api && hashes) {
+      for (const headerName of ["Content-Security-Policy", "Content-Security-Policy-Report-Only"]) {
+        const policy = res.headers.get(headerName);
+        if (policy && policy.includes("script-src 'self'")) {
+          res.headers.set(headerName, policy.replace("script-src 'self'", "script-src 'self' " + hashes));
+        }
+      }
     }
     if (/^\/(?:login|connect|graph)(?:\/|$)/.test(url.pathname)) {
       res.headers.set("Cache-Control","private, no-store");

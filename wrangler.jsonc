@@ -39,7 +39,7 @@
   "vars": {
     "KEY_ADMIN_EMAILS": "chan.agents@gmail.com",
     "RATE_MODE": "auth",
-    "ACTOR_MODE": "observe",
+    "ACTOR_MODE": "enforce",
     "BURST_MODE": "enforce",
     "WIKI_PREFIX": "wiki/",
     "NINEROUTER_BASE_URL": "https://9router.245695.xyz/v1",

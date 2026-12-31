@@ -203,9 +203,9 @@ test("SystemSecurityView displays L5/L6 separation and marks unsupported L6 acti
   assert.match(html, /ยังไม่เปิดใช้งาน/);
 });
 
-test("export contains report-only CSP and build-specific Next hashes",()=>{
+test("export contains enforced CSP and build-specific Next hashes",()=>{
   const rules=fs.readFileSync("out/_headers","utf8");
-  assert.match(rules,/Content-Security-Policy-Report-Only: .*script-src 'self'/);
+  assert.match(rules,/Content-Security-Policy: .*default-src 'self'.*script-src 'self'.*style-src .*img-src .*connect-src /);
   assert.doesNotMatch(rules,/unsafe-inline|unsafe-eval/);
   for(const p of ["/","/graph/","/login/","/connect/","/connect/console/","/connect/keys/","/connect/index/","/connect/embedding/","/connect/wiki-admin/","/connect/system/","/wiki/"]){
     assert.ok(rules.includes("\n"+p+"\n  X-Sarn-Script-Hashes: 'sha256-"),p);

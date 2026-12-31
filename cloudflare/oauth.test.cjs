@@ -72,7 +72,7 @@ test("SARN OAuth lifecycle, scope isolation, revocation and legacy compatibility
   for (const target of ["/api/wiki/index","/api/auth/me","/api/graph"]) {
     const denied=await check(await send(target),401);
     assert.match(denied.headers.get("cache-control"),/no-store/);
-    assert.equal(denied.headers.get("strict-transport-security"),"max-age=86400");
+    assert.equal(denied.headers.get("strict-transport-security"),"max-age=31536000; includeSubDomains");
     assert.match(denied.headers.get("permissions-policy"),/camera=/);
     assert.match(denied.headers.get("content-security-policy"),/default-src 'none'/);
   }
