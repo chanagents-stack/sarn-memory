@@ -193,6 +193,7 @@ export async function indexDocumentFromR2(
   expectedRevision?: number,
   explicitDocId?: string,
   fetchImpl?: typeof fetch,
+  options?: { skipVectorEmbed?: boolean },
 ): Promise<{
   status: "ready" | "partial" | "deleted" | "skipped_stale" | "skipped_protected";
   vector_state: "none" | "pending" | "accepted" | "ready" | "failed";
@@ -295,7 +296,7 @@ export async function indexDocumentFromR2(
   let vectorGeneration: string | null = null;
   let mutationId: string | null = null;
 
-  if (isFeatureEnabled(env.SEARCH_VECTOR) && env.WIKI_VECTORIZE && insertedChunks.length > 0) {
+  if (!options?.skipVectorEmbed && isFeatureEnabled(env.SEARCH_VECTOR) && env.WIKI_VECTORIZE && insertedChunks.length > 0) {
     const provider = await resolveActiveEmbeddingProvider(env, fetchImpl);
     if (!provider) {
       // F3: Never claim ready when semantic indexing is enabled but provider is unavailable!
@@ -527,7 +528,7 @@ export async function drainOutbox(
  */
 export async function reconcileCatalog(
   env: Env,
-  options: { prefix?: string; maxDocuments?: number; resetCursor?: boolean } = {},
+  options: { prefix?: string; maxDocuments?: number; resetCursor?: boolean; allowVectorEmbed?: boolean } = {},
 ): Promise<{
   scanned: number;
   indexed: number;
@@ -564,7 +565,8 @@ export async function reconcileCatalog(
   let deleted = 0;
   const seenPaths = new Set<string>();
 
-  const vectorEnabled = isFeatureEnabled(env.SEARCH_VECTOR) && Boolean(env.WIKI_VECTORIZE);
+  const allowVectorEmbed = options.allowVectorEmbed !== false;
+  const vectorEnabled = allowVectorEmbed && isFeatureEnabled(env.SEARCH_VECTOR) && Boolean(env.WIKI_VECTORIZE);
   const activeProvider = vectorEnabled ? await resolveActiveEmbeddingProvider(env) : null;
 
   for (const obj of listed.objects) {
@@ -609,7 +611,14 @@ export async function reconcileCatalog(
       needsVectorRepair;
 
     if (needsIndex) {
-      await indexDocumentFromR2(env, relativePath, undefined, existing?.doc_id);
+      await indexDocumentFromR2(
+        env,
+        relativePath,
+        undefined,
+        existing?.doc_id,
+        undefined,
+        allowVectorEmbed ? undefined : { skipVectorEmbed: true },
+      );
       indexed++;
     }
   }

@@ -1799,11 +1799,17 @@ export default {
   },
   async scheduled(_event: unknown, env: Env, ctx: RateContext): Promise<void> {
     // R06 & F3: Periodic durable outbox drain, bounded catalog reconciliation, and async vector promotion.
+    // Respects embedding_profiles.auto_index so background Cron NEVER embeds the whole Wiki without approval.
     if (!isFeatureEnabled(env.AUTO_INDEX) || !env.SEARCH_DB || !env.WIKI_BUCKET) return;
     ctx.waitUntil(
       (async () => {
         await drainOutbox(env, 25);
-        await reconcileCatalog(env, { maxDocuments: 50 });
+        const profile = await env.SEARCH_DB!
+          .prepare("SELECT auto_index FROM embedding_profiles WHERE profile_id = 'default'")
+          .first<{ auto_index: number }>()
+          .catch(() => null);
+        const allowVectorEmbed = profile ? Boolean(profile.auto_index) : false;
+        await reconcileCatalog(env, { maxDocuments: 50, allowVectorEmbed });
         await promoteAcceptedVectors(env, 20);
       })().catch(() => {
         console.warn("scheduled_auto_index_failed");

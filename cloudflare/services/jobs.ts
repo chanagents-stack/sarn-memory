@@ -7,9 +7,10 @@
  */
 
 import type { Env } from "../types";
-import { normalizeFolderPrefix, type PrincipalContext } from "../policy/access";
+import { isFeatureEnabled, normalizeFolderPrefix, type PrincipalContext } from "../policy/access";
 import { estimateTokens } from "./markdown";
 import { indexDocumentFromR2, reconcileCatalog } from "./indexer";
+import { buildGenerationId } from "./embedding";
 import type { ServiceResult } from "./catalog";
 
 const PLAN_TTL_MS = 15 * 60 * 1000;
@@ -64,6 +65,29 @@ export async function submitReindex(
 
   const dryRun = input.dry_run !== false;
   const now = Date.now();
+  const vectorEnabled = isFeatureEnabled(env.SEARCH_VECTOR) && Boolean(env.WIKI_VECTORIZE);
+  const profileRow = vectorEnabled
+    ? await env.SEARCH_DB.prepare(
+        "SELECT provider, model_id, expected_dimensions, upstream_identity, enabled FROM embedding_profiles WHERE profile_id = 'default'",
+      )
+        .first<{
+          provider: string;
+          model_id: string;
+          expected_dimensions: number;
+          upstream_identity: string | null;
+          enabled: number;
+        }>()
+        .catch(() => null)
+    : null;
+  const targetGeneration =
+    profileRow && profileRow.enabled
+      ? buildGenerationId(
+          profileRow.provider,
+          profileRow.model_id,
+          profileRow.expected_dimensions,
+          profileRow.upstream_identity,
+        )
+      : null;
 
   // Compute target set strictly within scope without invoking any embedding provider.
   const where = ["state = 'active'", "visibility = 'shared'"];
@@ -75,7 +99,14 @@ export async function submitReindex(
   if (mode === "missing") {
     where.push("indexed_revision = 0");
   } else if (mode === "stale") {
-    where.push("index_state IN ('pending','stale','failed')");
+    if (targetGeneration) {
+      where.push(
+        "(index_state IN ('pending','stale','failed') OR vector_state IN ('none','pending','failed') OR (vector_state != 'accepted' AND (vector_generation IS NULL OR vector_generation != ?)))",
+      );
+      binds.push(targetGeneration);
+    } else {
+      where.push("index_state IN ('pending','stale','failed')");
+    }
   }
 
   const stmt = env.SEARCH_DB.prepare(
@@ -116,6 +147,7 @@ export async function submitReindex(
         expires_at: new Date(expiresAt).toISOString(),
         scope_prefix: prefix,
         mode,
+        ...(targetGeneration ? { generation: targetGeneration } : {}),
         estimated_documents: selectedPaths.length,
         estimated_input_tokens: estimatedTokens,
       },
@@ -161,8 +193,8 @@ export async function submitReindex(
   await env.SEARCH_DB.prepare(
     `INSERT INTO index_jobs(
        job_id, idempotency_key, requested_by, scope_prefix, mode, max_documents, max_input_tokens,
-       status, processed_count, failed_count, estimated_tokens, created_at, updated_at
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, 'running', 0, 0, ?, ?, ?)`,
+       generation, status, processed_count, failed_count, estimated_tokens, created_at, updated_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'running', 0, 0, ?, ?, ?)`,
   )
     .bind(
       jobId,
@@ -172,6 +204,7 @@ export async function submitReindex(
       mode,
       maxDocs,
       maxTokens,
+      targetGeneration,
       estimatedTokens,
       now,
       now,
@@ -180,21 +213,41 @@ export async function submitReindex(
 
   let processed = 0;
   let failed = 0;
+  let vectorAccepted = 0;
+  let vectorReady = 0;
+  let vectorFailed = 0;
   if (mode === "missing" && selectedPaths.length === 0) {
     const rec = await reconcileCatalog(env, { prefix, maxDocuments: maxDocs, resetCursor: true });
     processed = rec.indexed;
   } else {
     for (const p of selectedPaths) {
-      try {
-        await indexDocumentFromR2(env, p);
-        processed++;
-      } catch {
-        failed++;
+      let succeeded = false;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          const res = await indexDocumentFromR2(env, p);
+          if (res.vector_state === "accepted") vectorAccepted++;
+          else if (res.vector_state === "ready") vectorReady++;
+          else if (res.vector_state === "failed") {
+            if (attempt === 0) continue;
+            vectorFailed++;
+          }
+          processed++;
+          succeeded = true;
+          break;
+        } catch {
+          if (attempt === 1) failed++;
+        }
       }
+      if (!succeeded && failed === 0) failed++;
     }
   }
 
-  const finalStatus = failed === 0 ? "succeeded" : processed > 0 ? "partial" : "failed";
+  const finalStatus =
+    failed === 0 && vectorFailed === 0
+      ? "succeeded"
+      : processed > 0
+        ? "partial"
+        : "failed";
   await env.SEARCH_DB.prepare(
     "UPDATE index_jobs SET status = ?, processed_count = ?, failed_count = ?, updated_at = ? WHERE job_id = ?",
   )
@@ -206,8 +259,12 @@ export async function submitReindex(
     data: {
       job_id: jobId,
       status: finalStatus,
+      ...(targetGeneration ? { generation: targetGeneration } : {}),
       processed_count: processed,
       failed_count: failed,
+      vector_accepted_count: vectorAccepted,
+      vector_ready_count: vectorReady,
+      vector_failed_count: vectorFailed,
       estimated_tokens: estimatedTokens,
     },
   };
