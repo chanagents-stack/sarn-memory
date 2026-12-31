@@ -12,6 +12,7 @@
  * - Connectivity tests use ONLY harmless synthetic inputs, never real Wiki text.
  */
 
+import { nineRouterKey } from "../security/embedding-credential";
 import type { Env } from "../types";
 import { CHUNKER_VERSION } from "./markdown";
 
@@ -253,10 +254,12 @@ export async function resolveActiveEmbeddingProvider(
         if (profile.provider === "9router") {
           const approved = validateApprovedBaseUrl(env.NINEROUTER_BASE_URL ?? "");
           const stored = validateApprovedBaseUrl(profile.base_url ?? "");
-          if (!approved?.startsWith("https:") || stored !== approved || !env.NINEROUTER_EMBEDDING_KEY) return null;
+          if (!approved?.startsWith("https:") || stored !== approved) return null;
+          const apiKey = await nineRouterKey(env, approved);
+          if (!apiKey) return null;
           return new NineRouterEmbeddingProvider({
             baseUrl: approved,
-            apiKey: env.NINEROUTER_EMBEDDING_KEY,
+            apiKey,
             model: profile.model_id,
             dimensions: profile.expected_dimensions,
             upstreamIdentity: profile.upstream_identity,
@@ -274,9 +277,13 @@ export async function resolveActiveEmbeddingProvider(
   }
 
   if (env.NINEROUTER_BASE_URL && env.NINEROUTER_EMBEDDING_MODEL) {
+    const baseUrl = validateApprovedBaseUrl(env.NINEROUTER_BASE_URL);
+    if (!baseUrl?.startsWith("https:")) return null;
+    const apiKey = await nineRouterKey(env, baseUrl).catch(() => undefined);
+    if (!apiKey && env.NINEROUTER_CREDENTIAL_MASTER) return null;
     return new NineRouterEmbeddingProvider({
-      baseUrl: env.NINEROUTER_BASE_URL,
-      apiKey: env.NINEROUTER_EMBEDDING_KEY,
+      baseUrl,
+      apiKey,
       model: env.NINEROUTER_EMBEDDING_MODEL,
       dimensions: 1024,
       fetchImpl,

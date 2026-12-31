@@ -15,6 +15,8 @@ type Settings = {
   profile: Profile | null;
   approved_base_url: string | null;
   credential_configured: boolean;
+  credential_store_ready: boolean;
+  credential_error: boolean;
   workers_ai_bound: boolean;
   vectorize_bound: boolean;
   csrf: string;
@@ -28,6 +30,8 @@ const messages: Record<string, string> = {
   admin_required: "หน้านี้เปิดให้ผู้ดูแลระบบเท่านั้น",
   login_required: "กรุณาเข้าสู่ระบบก่อนจัดการโมเดล",
   step_up_required: "กรุณายืนยันด้วยรหัส 2FA อีกครั้ง",
+  invalid_credential_input: "กรุณากรอกคีย์ 9Router ให้ครบ",
+  credential_store_unavailable: "ระบบจัดเก็บคีย์เข้ารหัสยังไม่พร้อม กรุณาตรวจ Worker Secret และ D1",
   credential_missing: "ยังไม่ได้ตั้ง NINEROUTER_EMBEDDING_KEY ใน Worker Secrets",
   base_url_not_approved: "URL ในโปรไฟล์ไม่ตรงกับ NINEROUTER_BASE_URL ที่กำหนดบน Worker",
   workers_ai_not_bound: "ยังไม่ได้ผูก Workers AI กับ Worker",
@@ -138,6 +142,40 @@ export default function EmbeddingPage() {
     }
   }
 
+  async function saveCredential(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!settings || busy) return;
+    if (Date.now() >= settings.writeUntil) {
+      setNeedsMfa(true);
+      return;
+    }
+    const form = event.currentTarget;
+    const fields = new FormData(form);
+    const payload = JSON.stringify({
+      api_key: String(fields.get("api_key") ?? "").trim(),
+    });
+    form.reset();
+    setBusy(true);
+    setError("");
+    setNotice("");
+    setResult(undefined);
+    try {
+      await readResponse(await fetch(endpoint + "/credential", {
+        method:"POST", cache:"no-store",
+        headers:{"Content-Type":"application/json","X-Sarn-CSRF":settings.csrf},
+        body:payload,
+      }));
+      setNotice("บันทึกคีย์ 9Router แบบเข้ารหัสแล้ว");
+      setSettings(await fetchSettings());
+    } catch (err) {
+      const key = err instanceof Error ? err.message : "";
+      if (key === "step_up_required") setNeedsMfa(true);
+      setError(messages[key] || "ยืนยันผลบันทึกไม่ได้ กรุณารีเฟรชสถานะ");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function confirmMfa(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (busy) return;
@@ -172,7 +210,7 @@ export default function EmbeddingPage() {
     {(session.kind === "loading" || (signedIn && !settings && !error)) && <p role="status">กำลังตรวจการตั้งค่า…</p>}
     {signedIn && settings && <>
       <dl className={styles.status}>
-        <div><dt>9Router API key</dt><dd>{settings.credential_configured ? "ตั้งค่าแล้วใน Worker Secrets" : "ยังไม่ได้ตั้งค่า"}</dd></div>
+        <div><dt>9Router API key</dt><dd>{settings.credential_configured ? "ตั้งค่าแล้ว" : settings.credential_error ? "อ่านคีย์ไม่ได้" : "ยังไม่ได้ตั้งค่า"}</dd></div>
         <div><dt>Workers AI</dt><dd>{settings.workers_ai_bound ? "เชื่อมแล้ว" : "ยังไม่เชื่อม"}</dd></div>
         <div><dt>Vectorize</dt><dd>{settings.vectorize_bound ? "เชื่อมแล้ว" : "ยังไม่เชื่อม"}</dd></div>
       </dl>
@@ -187,7 +225,6 @@ export default function EmbeddingPage() {
               aria-describedby="embedding-url-help" />
             <small id="embedding-url-help">ใช้ URL ของ 9Router ที่ได้รับอนุญาต ลงท้ายด้วย /v1 หรือ /v1/embeddings</small>
           </label>}
-          {router && <p>ตั้งหรือเปลี่ยนคีย์ผ่าน Cloudflare Worker Secrets ด้วยชื่อ <code>NINEROUTER_EMBEDDING_KEY</code></p>}
           <div className={styles.fields}>
             <label>Model ID<input required maxLength={120} placeholder={router ? "bge-m3" : "@cf/baai/bge-m3"} value={draft.model_id} onChange={event => change("model_id",event.target.value)} /></label>
             <label>จำนวนมิติ<input required type="number" min={1} max={1536} value={Number.isNaN(draft.expected_dimensions) ? "" : draft.expected_dimensions} onChange={event => change("expected_dimensions",event.target.valueAsNumber)} /></label>
@@ -200,6 +237,16 @@ export default function EmbeddingPage() {
           </div>
         </fieldset>
       </form>
+      {router && <form className={styles.card} onSubmit={saveCredential} autoComplete="off">
+        <h2>{settings.credential_configured ? "เปลี่ยน API key ของ 9Router" : "ตั้ง API key ของ 9Router"}</h2>
+        <p>ระบบเข้ารหัสคีย์ก่อนบันทึก โดยใช้คีย์หลักที่เก็บใน Cloudflare Worker Secrets</p>
+        {!settings.credential_store_ready && <p role="status">ระบบจัดเก็บคีย์ยังไม่พร้อม</p>}
+        <fieldset disabled={busy || !settings.credential_store_ready}>
+          <label>9Router API key<input type="password" name="api_key" required maxLength={4096} autoComplete="new-password" /></label>
+          <button type="submit">บันทึก API key</button>
+          <button type="button" onClick={() => void fetchSettings().then(setSettings).catch(() => setError("โหลดสถานะ Secret ไม่สำเร็จ"))}>รีเฟรชสถานะ</button>
+        </fieldset>
+      </form>}
       {needsMfa && <form className={styles.card} onSubmit={confirmMfa}>
         <label>รหัส 2FA<input autoComplete="one-time-code" inputMode="numeric" value={code} onChange={event => setCode(event.target.value)} required pattern="[0-9]{6}" maxLength={6} /></label>
         <button disabled={busy}>ยืนยัน 2FA</button>

@@ -704,6 +704,7 @@ export async function handleAuthRoutes(
       return manageKeys(request, env, await readSession(request, env));
     case "/api/admin/embedding/profile":
     case "/api/admin/embedding/test":
+    case "/api/admin/embedding/credential":
       return handleEmbeddingAdmin(request, env, await readSession(request, env), url.pathname);
     case "/api/auth/google":
       return request.method === "GET"

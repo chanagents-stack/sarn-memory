@@ -8,6 +8,7 @@
 import type { Env, SessionPayload } from "../types";
 import { BodyTooLarge, readBoundedJson } from "../middleware/body";
 import { hmacSign, timingSafeEqual } from "../security/crypto-totp";
+import { nineRouterKey, saveNineRouterKey } from "../security/embedding-credential";
 import { isHumanAdmin } from "../policy/rbac";
 import {
   MAX_VECTORIZE_DIMENSIONS,
@@ -49,22 +50,32 @@ export async function handleEmbeddingAdmin(
   if (req.method === "POST" && now >= writeUntil) {
     return reply({ error: "step_up_required" }, 401);
   }
-  if (!env.SEARCH_DB) return reply({ error: "search_db_not_bound" }, 503);
+  const searchDb = env.SEARCH_DB;
+  if (!searchDb) return reply({ error: "search_db_not_bound" }, 503);
 
   const approvedBaseUrl = validateApprovedBaseUrl(env.NINEROUTER_BASE_URL ?? "");
   const csrf = await hmacSign(`embedding:${session.sub}:${session.totp_at}`, env.SESSION_SECRET);
 
   if (pathname === "/api/admin/embedding/profile" && req.method === "GET") {
-    const profile = await env.SEARCH_DB.prepare(
+    const profile = await searchDb.prepare(
       "SELECT * FROM embedding_profiles WHERE profile_id = 'default'",
     ).first<EmbeddingProfileRecord>();
+    let credentialConfigured = false;
+    let credentialError = false;
+    try {
+      credentialConfigured = Boolean(approvedBaseUrl && await nineRouterKey(env, approvedBaseUrl));
+    } catch {
+      credentialError = true;
+    }
     return reply({
+      credential_store_ready: Boolean(env.NINEROUTER_CREDENTIAL_MASTER && approvedBaseUrl?.startsWith("https:")),
+      credential_error: credentialError,
       profile: profile
         ? {
             ...profile,
             enabled: Boolean(profile.enabled),
             auto_index: Boolean(profile.auto_index),
-            credential_configured: Boolean(env.NINEROUTER_EMBEDDING_KEY),
+            credential_configured: credentialConfigured,
             generation: buildGenerationId(
               profile.provider,
               profile.model_id,
@@ -73,7 +84,7 @@ export async function handleEmbeddingAdmin(
             ),
           }
         : null,
-      credential_configured: Boolean(env.NINEROUTER_EMBEDDING_KEY),
+      credential_configured: credentialConfigured,
       approved_base_url: approvedBaseUrl,
       workers_ai_bound: Boolean(env.AI),
       vectorize_bound: Boolean(env.WIKI_VECTORIZE),
@@ -103,6 +114,21 @@ export async function handleEmbeddingAdmin(
     return reply({ error: "invalid_json" }, 400);
   }
 
+  if (pathname === "/api/admin/embedding/credential") {
+    if (!approvedBaseUrl?.startsWith("https:") || !env.NINEROUTER_CREDENTIAL_MASTER) {
+      return reply({ error: "credential_store_unavailable" }, 503);
+    }
+    if (Object.keys(body).length !== 1 || typeof body.api_key !== "string" || !/^[!-~]{1,4096}$/.test(body.api_key)) {
+      return reply({ error: "invalid_credential_input" }, 400);
+    }
+    try {
+      await saveNineRouterKey(env, approvedBaseUrl, body.api_key);
+      return reply({ ok: true });
+    } catch {
+      return reply({ error: "credential_store_unavailable" }, 503);
+    }
+  }
+
   if (pathname === "/api/admin/embedding/profile") {
     if (Object.keys(body).some(field => ![
       "provider", "base_url", "model_id", "upstream_identity", "expected_dimensions",
@@ -121,7 +147,7 @@ export async function handleEmbeddingAdmin(
       if (!approvedBaseUrl || !approvedBaseUrl.startsWith("https:") || baseUrl !== approvedBaseUrl) {
         return reply({ error: "base_url_not_approved" }, 400);
       }
-      if (body.enabled === true && !env.NINEROUTER_EMBEDDING_KEY) {
+      if (body.enabled === true && !await nineRouterKey(env, baseUrl!)) {
         return reply({ error: "credential_missing" }, 400);
       }
     }
@@ -140,7 +166,7 @@ export async function handleEmbeddingAdmin(
       return reply({ error: "workers_ai_not_bound" }, 503);
     }
     const enabled = body.enabled === true ? 1 : 0;
-    const previous = await env.SEARCH_DB.prepare(
+    const previous = await searchDb.prepare(
       "SELECT auto_index, daily_token_budget FROM embedding_profiles WHERE profile_id = 'default'",
     ).first<Pick<EmbeddingProfileRecord, "auto_index" | "daily_token_budget">>();
     const autoIndex = typeof body.auto_index === "boolean" ? Number(body.auto_index) : previous?.auto_index ?? 0;
@@ -152,7 +178,7 @@ export async function handleEmbeddingAdmin(
         ? body.daily_token_budget
         : previous?.daily_token_budget ?? 500_000;
 
-    await env.SEARCH_DB.prepare(
+    await searchDb.prepare(
       `INSERT INTO embedding_profiles(
          profile_id, provider, base_url, credential_ref, model_id, upstream_identity,
          expected_dimensions, metric, enabled, auto_index, daily_token_budget, updated_by, updated_at
@@ -190,7 +216,7 @@ export async function handleEmbeddingAdmin(
   }
 
   if (pathname === "/api/admin/embedding/test") {
-    const profile = await env.SEARCH_DB.prepare(
+    const profile = await searchDb.prepare(
       "SELECT * FROM embedding_profiles WHERE profile_id = 'default'",
     ).first<EmbeddingProfileRecord>();
     if (!profile) return reply({ error: "profile_not_configured" }, 404);
@@ -201,10 +227,11 @@ export async function handleEmbeddingAdmin(
         if (!approvedBaseUrl?.startsWith("https:") || baseUrl !== approvedBaseUrl) {
           return reply({ error: "base_url_not_approved" }, 400);
         }
-        if (!env.NINEROUTER_EMBEDDING_KEY) return reply({ error: "credential_missing" }, 400);
+        const apiKey = await nineRouterKey(env, baseUrl);
+        if (!apiKey) return reply({ error: "credential_missing" }, 400);
         const adapter = new NineRouterEmbeddingProvider({
           baseUrl,
-          apiKey: env.NINEROUTER_EMBEDDING_KEY,
+          apiKey,
           model: profile.model_id,
           dimensions: profile.expected_dimensions,
           upstreamIdentity: profile.upstream_identity,

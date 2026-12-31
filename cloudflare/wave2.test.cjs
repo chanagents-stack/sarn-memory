@@ -2,6 +2,7 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
+const {randomBytes} = require("node:crypto");
 const { Miniflare, convertV4MiniflareOptions } =
   require("node:module").createRequire(require.resolve("wrangler"))("miniflare");
 const {
@@ -13,6 +14,7 @@ const {
 } = require("../.wrangler/rate-test/services/embedding.js");
 const { hybridSearch, findRelatedDocuments } = require("../.wrangler/rate-test/services/retrieval.js");
 const { reconcileCatalog } = require("../.wrangler/rate-test/worker.js");
+const { nineRouterKey } = require("../.wrangler/rate-test/security/embedding-credential.js");
 const { signToken } = require("../.wrangler/rate-test/security/crypto-totp.js");
 
 async function execSchema(db, sqlPath) {
@@ -98,6 +100,7 @@ test("M3: 9Router adapter validates SSRF URLs, ordering, dimensions, NaN, and sy
 });
 
 test("M4 & M5: Hybrid RRF search, generation isolation, wiki_related, scoped reindex jobs, and embedding admin", async (t) => {
+  const master = randomBytes(32).toString("base64");
   const mf = new Miniflare(
     convertV4MiniflareOptions({
       modules: true,
@@ -116,6 +119,7 @@ test("M4 & M5: Hybrid RRF search, generation isolation, wiki_related, scoped rei
         TOTP_SECRET_BASE32: "JBSWY3DPEHPK3PXP",
         SESSION_SECRET: "wave2-test-secret",
         NINEROUTER_BASE_URL: "https://router.example/v1",
+        NINEROUTER_CREDENTIAL_MASTER: master,
         NINEROUTER_EMBEDDING_KEY: "synthetic-embedding-credential",
       },
     }),
@@ -125,6 +129,7 @@ test("M4 & M5: Hybrid RRF search, generation isolation, wiki_related, scoped rei
   const bucket = await mf.getR2Bucket("WIKI_BUCKET");
   const searchDb = await mf.getD1Database("SEARCH_DB");
   const keyDb = await mf.getD1Database("KEY_DB");
+  await execSchema(searchDb,"cloudflare/migrations/0002_embedding_credentials.sql");
   await execSchema(searchDb, "cloudflare/search-catalog.sql");
   await execSchema(keyDb, "cloudflare/agent-keys.sql");
   await execSchema(keyDb, "cloudflare/auth-state.sql");
@@ -231,7 +236,7 @@ test("M4 & M5: Hybrid RRF search, generation isolation, wiki_related, scoped rei
 
   assert.equal(profData.credential_configured, true);
   assert.equal(profData.approved_base_url, "https://router.example/v1");
-  assert.doesNotMatch(JSON.stringify(profData), /synthetic-embedding-credential/);
+  assert.doesNotMatch(JSON.stringify(profData), /synthetic-embedding-credential|fixture-9router/);
   const profile = {
     provider: "9router", base_url: "https://router.example/v1", model_id: "bge-m3",
     expected_dimensions: 1024, enabled: false,
@@ -251,6 +256,24 @@ test("M4 & M5: Hybrid RRF search, generation isolation, wiki_related, scoped rei
     iat:old,exp:Date.now()+60000,
   },"wave2-test-secret");
   assert.equal((await post(profile,{headers:{Cookie:"sarn_session="+stale}})).status,401);
+  assert.equal(profData.credential_store_ready,true);
+  const credential = {api_key:"fixture-9router-first"};
+  assert.equal((await post(credential,{route:"credential",headers:{Origin:"https://other.example"}})).status,403);
+  assert.equal((await post(credential,{route:"credential",headers:{Cookie:"sarn_session="+stale}})).status,401);
+  const firstSecret = await post(credential,{route:"credential"});
+  assert.equal(firstSecret.status,200);
+  assert.deepEqual(await firstSecret.json(),{ok:true});
+  const firstRow=await searchDb.prepare("SELECT sealed FROM embedding_credentials WHERE provider='9router'").first();
+  assert.match(firstRow.sealed,/^v1\./);
+  assert.doesNotMatch(firstRow.sealed,/fixture-9router/);
+  const binding={NINEROUTER_CREDENTIAL_MASTER:master,SEARCH_DB:searchDb};
+  assert.equal(await nineRouterKey(binding, profile.base_url),credential.api_key);
+  await assert.rejects(nineRouterKey(binding, "https://wrong.example/v1"));
+  const rotated = await post({api_key:"fixture-9router-rotated"},{route:"credential"});
+  assert.equal(rotated.status,200);
+  const rotatedRow=await searchDb.prepare("SELECT sealed FROM embedding_credentials WHERE provider='9router'").first();
+  assert.notEqual(rotatedRow.sealed,firstRow.sealed);
+  assert.equal(await nineRouterKey(binding, profile.base_url),"fixture-9router-rotated");
   const saveProf = await post({...profile,base_url:profile.base_url+"/embeddings"});
   assert.equal(saveProf.status, 200);
   const savedJson = await saveProf.json();
@@ -265,7 +288,7 @@ test("M4 & M5: Hybrid RRF search, generation isolation, wiki_related, scoped rei
   const reloaded=await (await mf.dispatchFetch("https://local.test/api/admin/embedding/profile",{headers:cookie})).json();
   assert.equal(reloaded.profile.model_id,"another-model");
   assert.equal(reloaded.profile.expected_dimensions,4);
-  assert.doesNotMatch(JSON.stringify(reloaded), /synthetic-embedding-credential/);
+  assert.doesNotMatch(JSON.stringify(reloaded), /synthetic-embedding-credential|fixture-9router/);
   const off = await resolveActiveEmbeddingProvider({
     SEARCH_DB: searchDb, NINEROUTER_BASE_URL: profile.base_url, NINEROUTER_EMBEDDING_MODEL: "fallback",
     NINEROUTER_EMBEDDING_KEY: "synthetic-embedding-credential"

@@ -103,6 +103,7 @@ export interface Env extends RateConfig {
   /** Optional 9Router server-side embedding config (never exposed to agents). */
   NINEROUTER_BASE_URL?: string;
   NINEROUTER_EMBEDDING_KEY?: string;
+  NINEROUTER_CREDENTIAL_MASTER?: string;
   NINEROUTER_EMBEDDING_MODEL?: string;
   /** Comma-separated browser origins allowed to call the API. */
   ALLOWED_ORIGIN?: string;
