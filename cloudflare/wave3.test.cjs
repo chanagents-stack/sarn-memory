@@ -308,7 +308,12 @@ test("M5b, M5c, M5d & M5e: RBAC L1-L4 presets, structure move/backlinks, history
     ),
   );
   assert.equal(moved.isError, false, JSON.stringify(moved.data));
-  assert.equal(moved.data.source_retired, true);
+  assert.equal(moved.data.retirement_mode, "logical_tombstone");
+  // Old moved path is hidden by authoritative tombstone gate on wiki_read
+  const readOldPath = parseTool(
+    await rpc(mf, "tools/call", { name: "wiki_read", arguments: { path: "notes/origin.md" } }, mcpHeaders(l1, "agent_l1")),
+  );
+  assert.equal(readOldPath.isError, true);
 
   // Backlink in notes/index-ref.md was updated while inline code `[[notes/origin]]` stayed untouched!
   const refRead = parseTool(

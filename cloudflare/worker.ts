@@ -35,6 +35,7 @@ import { readBoundedJson, BodyTooLarge } from "./middleware/body";
 import {
   acquireDocLock,
   isFeatureEnabled,
+  isPathRetired,
   isPathTrashed,
   isProtectedRelativePath,
   releaseDocLock,
@@ -48,7 +49,7 @@ import {
   type Capability,
 } from "./policy/rbac";
 import { getIndexStatus, listDocuments } from "./services/catalog";
-import { drainOutbox, recordWriteAndEnqueue, reconcileCatalog } from "./services/indexer";
+import { drainOutbox, promoteAcceptedVectors, recordWriteAndEnqueue, reconcileCatalog } from "./services/indexer";
 import { findRelatedDocuments, hybridSearch } from "./services/retrieval";
 import { cancelIndexJob, getIndexJob, submitReindex } from "./services/jobs";
 import { mkdirFolder, moveDocument, moveFolder, renameDocument } from "./services/structure";
@@ -1416,12 +1417,16 @@ async function dispatchApi(request: Request, env: Env, url: URL, ctx: RateContex
     }
 
     if (request.method === "GET") {
-      // R04: Authoritative tombstone gate prevents reading trashed docs even if R2 retirement is pending.
-      if ((isFeatureEnabled(env.SEARCH_CATALOG) || isFeatureEnabled(env.TRASH_TOOLS)) && (await isPathTrashed(env, relativePath))) {
-        return apiJson(request, env, { error: "not_found", key: r2Key }, 404);
-      }
+      // F2/R04: Authoritative tombstone gate hides moved/trashed objects at their retired ETag
+      // while still serving newer bytes written by a concurrent writer.
       const obj = await bucket.get(r2Key);
       if (!obj) return apiJson(request, env, { error: "not_found", key: r2Key }, 404);
+      if (
+        (isFeatureEnabled(env.SEARCH_CATALOG) || isFeatureEnabled(env.TRASH_TOOLS) || isFeatureEnabled(env.STRUCTURE_TOOLS)) &&
+        ((await isPathRetired(env, relativePath, obj.etag)) || (await isPathTrashed(env, relativePath)))
+      ) {
+        return apiJson(request, env, { error: "not_found", key: r2Key }, 404);
+      }
       return apiJson(request, env, { key: r2Key, etag: obj.etag, content: await obj.text() });
     }
 
@@ -1751,12 +1756,13 @@ export default {
     }
   },
   async scheduled(_event: unknown, env: Env, ctx: RateContext): Promise<void> {
-    // R06: Periodic durable outbox drain and bounded catalog reconciliation.
+    // R06 & F3: Periodic durable outbox drain, bounded catalog reconciliation, and async vector promotion.
     if (!isFeatureEnabled(env.AUTO_INDEX) || !env.SEARCH_DB || !env.WIKI_BUCKET) return;
     ctx.waitUntil(
       (async () => {
         await drainOutbox(env, 25);
         await reconcileCatalog(env, { maxDocuments: 50 });
+        await promoteAcceptedVectors(env, 20);
       })().catch(() => {
         console.warn("scheduled_auto_index_failed");
       }),

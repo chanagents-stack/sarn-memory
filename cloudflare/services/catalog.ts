@@ -571,6 +571,13 @@ export async function getIndexStatus(
     partial: number;
     failed: number;
   };
+  vector_counts: {
+    none: number;
+    pending: number;
+    accepted: number;
+    ready: number;
+    failed: number;
+  };
   last_reconciled_at: string | null;
 }>> {
   if (!env.SEARCH_DB) {
@@ -590,12 +597,13 @@ export async function getIndexStatus(
   }
 
   const statusStmt = env.SEARCH_DB.prepare(
-    `SELECT path, index_state FROM documents WHERE ${where.join(" AND ")}`,
+    `SELECT path, index_state, vector_state FROM documents WHERE ${where.join(" AND ")}`,
   );
   const rows = await (binds.length ? statusStmt.bind(...binds) : statusStmt)
-    .all<{ path: string; index_state: string }>();
+    .all<{ path: string; index_state: string; vector_state?: string | null }>();
 
   const counts = { total: 0, ready: 0, pending: 0, stale: 0, partial: 0, failed: 0 };
+  const vectorCounts = { none: 0, pending: 0, accepted: 0, ready: 0, failed: 0 };
   for (const row of rows.results) {
     if (!canAccessWikiPath(principal, row.path, "discover")) continue;
     counts.total++;
@@ -604,6 +612,13 @@ export async function getIndexStatus(
     else if (row.index_state === "stale") counts.stale++;
     else if (row.index_state === "partial") counts.partial++;
     else if (row.index_state === "failed") counts.failed++;
+
+    const vs = row.vector_state || "none";
+    if (vs === "none") vectorCounts.none++;
+    else if (vs === "pending") vectorCounts.pending++;
+    else if (vs === "accepted") vectorCounts.accepted++;
+    else if (vs === "ready") vectorCounts.ready++;
+    else if (vs === "failed") vectorCounts.failed++;
   }
 
   const [reconcile, gen] = await Promise.all([
@@ -619,6 +634,7 @@ export async function getIndexStatus(
       scope_prefix: prefix,
       active_generation: gen?.generation ?? null,
       counts,
+      vector_counts: vectorCounts,
       last_reconciled_at: reconcile?.last_completed_at
         ? new Date(reconcile.last_completed_at).toISOString()
         : null,

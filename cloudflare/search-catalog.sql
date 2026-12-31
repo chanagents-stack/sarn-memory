@@ -258,3 +258,16 @@ CREATE TABLE IF NOT EXISTS doc_locks (
   owner_id TEXT NOT NULL,
   lease_until INTEGER NOT NULL
 );
+
+-- F2: Durable logical tombstones for moved/trashed source paths (keyed by path + retired_etag).
+-- Eliminates unconditional R2 delete race: if a concurrent writer saves newer bytes (new ETag),
+-- those bytes survive intact and are never hidden or destroyed.
+CREATE TABLE IF NOT EXISTS retired_paths (
+  path TEXT NOT NULL,
+  retired_etag TEXT NOT NULL,
+  doc_id TEXT NOT NULL,
+  reason TEXT NOT NULL CHECK(reason IN ('moved','trashed')),
+  target_path TEXT,
+  retired_at INTEGER NOT NULL,
+  PRIMARY KEY (path, retired_etag)
+);

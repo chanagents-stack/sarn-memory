@@ -251,6 +251,52 @@ export async function releaseDocLock(env: Env, relativePath: string, ownerId: st
 }
 
 /**
+ * Records a durable logical tombstone for a moved or trashed source path + ETag (F2).
+ */
+export async function recordRetiredPath(
+  env: Env,
+  input: {
+    path: string;
+    retiredEtag: string;
+    docId: string;
+    reason: "moved" | "trashed";
+    targetPath?: string | null;
+  },
+): Promise<void> {
+  if (!env.SEARCH_DB) return;
+  await env.SEARCH_DB.prepare(
+    `INSERT OR REPLACE INTO retired_paths(path, retired_etag, doc_id, reason, target_path, retired_at)
+     VALUES (?, ?, ?, ?, ?, ?)`,
+  )
+    .bind(input.path, input.retiredEtag, input.docId, input.reason, input.targetPath ?? null, Date.now())
+    .run();
+}
+
+/**
+ * Returns true if `relativePath` at `currentEtag` was logically retired (moved or trashed).
+ * If a concurrent writer later saved newer bytes (different ETag), returns false so
+ * newer accepted bytes are NEVER hidden or lost (F2).
+ */
+export async function isPathRetired(
+  env: Env,
+  relativePath: string,
+  currentEtag: string | null | undefined,
+): Promise<boolean> {
+  if (!env.SEARCH_DB || !currentEtag) return false;
+  try {
+    const cleanEtag = currentEtag.replace(/^"|"$/g, "");
+    const row = await env.SEARCH_DB.prepare(
+      "SELECT 1 FROM retired_paths WHERE path = ? AND retired_etag = ? LIMIT 1",
+    )
+      .bind(relativePath, cleanEtag)
+      .first();
+    return Boolean(row);
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Checks whether a path is currently tombstoned in trash (R04 read gate).
  */
 export async function isPathTrashed(env: Env, relativePath: string): Promise<boolean> {

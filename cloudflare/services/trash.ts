@@ -19,10 +19,12 @@ import {
   canAccessWikiPath,
   decodeSignedCursor,
   encodeSignedCursor,
+  isPathRetired,
   newImmutableDocId,
   normalizeFolderPrefix,
   normalizeWikiPath,
   principalCursorBinding,
+  recordRetiredPath,
   releaseDocLock,
   verifyDocLock,
   type PrincipalContext,
@@ -141,8 +143,9 @@ export async function trashDocument(
       return { ok: false, status: 500, error: "snapshot_verification_failed", message: "Trash snapshot checksum mismatch" };
     }
 
-    // 2. (F2 fencing) Verify & renew our exclusive lease AND confirm source ETag is still unchanged
-    // immediately before retiring source and committing tombstone.
+    // 2. (F2 race-free retirement) Verify lease & source ETag, then commit durable logical
+    // tombstone in `retired_paths` keyed by (canonical, srcObj.etag). Never issue unconditional
+    // R2 delete so concurrent writer bytes can never be lost.
     const leaseStillValid = await verifyDocLock(env, canonical, lockOwner);
     const recheck = await env.WIKI_BUCKET.get(`${wikiPrefix}${canonical}`);
     if (!leaseStillValid || !recheck || recheck.etag !== srcObj.etag) {
@@ -154,10 +157,7 @@ export async function trashDocument(
       };
     }
 
-    // 3. Retire source R2 object immediately while fenced lease is freshly renewed & verified.
-    await env.WIKI_BUCKET.delete(`${wikiPrefix}${canonical}`);
-
-    // 4. Record trash metadata + immediately tombstone catalog & purge FTS/chunks/vectors.
+    // 3. Record trash metadata + durable logical tombstone + purge FTS/chunks/vectors.
     const existingDoc = await env.SEARCH_DB.prepare(
       "SELECT doc_id, title, revision FROM documents WHERE path = ? AND state = 'active' LIMIT 1",
     )
@@ -193,6 +193,13 @@ export async function trashDocument(
       )
       .run();
 
+    await recordRetiredPath(env, {
+      path: canonical,
+      retiredEtag: srcObj.etag,
+      docId,
+      reason: "trashed",
+    });
+
     await purgeDocumentIndex(env, docId);
     if (existingDoc) {
       await env.SEARCH_DB.prepare(
@@ -223,7 +230,8 @@ export async function trashDocument(
         doc_id: docId,
         original_path: canonical,
         retention_until: new Date(retentionUntil).toISOString(),
-        source_retired: true,
+        source_retired: false,
+        retirement_mode: "logical_tombstone",
         state: "trashed",
       },
     };
@@ -357,7 +365,8 @@ export async function restoreTrash(
 
   const wikiPrefix = normalizePrefix(env);
   const existing = await env.WIKI_BUCKET.get(`${wikiPrefix}${targetPath}`);
-  if (existing) {
+  const existingRetired = existing ? await isPathRetired(env, targetPath, existing.etag) : false;
+  if (existing && !existingRetired) {
     return { ok: false, status: 409, error: "destination_exists", message: "Target path already exists; choose an alternate destination" };
   }
 
@@ -417,7 +426,22 @@ export async function restoreTrash(
   }
 
   try {
-    const restoredObj = await env.WIKI_BUCKET.put(`${wikiPrefix}${targetPath}`, content, createOnly);
+    const currentTarget = await env.WIKI_BUCKET.get(`${wikiPrefix}${targetPath}`);
+    let restoredObj;
+    if (currentTarget) {
+      // Only overwrite a logically retired (tombstoned) old object at the exact same ETag.
+      if (!(await isPathRetired(env, targetPath, currentTarget.etag))) {
+        return { ok: false, status: 409, error: "destination_exists", message: "Target created concurrently" };
+      }
+      restoredObj = await env.WIKI_BUCKET.put(`${wikiPrefix}${targetPath}`, content, {
+        onlyIf: { etagMatches: currentTarget.etag },
+      });
+      await env.SEARCH_DB.prepare("DELETE FROM retired_paths WHERE path = ? AND retired_etag = ?")
+        .bind(targetPath, currentTarget.etag)
+        .run();
+    } else {
+      restoredObj = await env.WIKI_BUCKET.put(`${wikiPrefix}${targetPath}`, content, createOnly);
+    }
     if (!restoredObj) {
       return { ok: false, status: 409, error: "destination_exists", message: "Target created concurrently" };
     }

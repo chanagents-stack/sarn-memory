@@ -19,6 +19,7 @@ import {
   newImmutableDocId,
   normalizeFolderPrefix,
   normalizeWikiPath,
+  recordRetiredPath,
   releaseDocLock,
   resolveActiveDocId,
   verifyDocLock,
@@ -364,8 +365,10 @@ export async function moveDocument(
       return { ok: false, status: 500, error: "copy_verification_failed", message: "Destination checksum verification failed; source retained" };
     }
 
-    // Step 3 (F2 fencing): Verify & renew our exclusive source lease AND confirm source ETag is still unchanged
-    // immediately before retiring source and committing D1 canonical mapping.
+    // Step 3 (F2 race-free retirement): Verify our exclusive lease & source ETag, then record
+    // a durable logical tombstone in `retired_paths` keyed by (src, srcObj.etag).
+    // NEVER issue an unconditional R2 delete here: R2 lacks conditional delete, so deferring
+    // physical cleanup guarantees that any concurrent writer's newer bytes at `src` can NEVER be lost.
     const leaseStillValid = await verifyDocLock(env, src, srcLockOwner);
     const checkSrc = await env.WIKI_BUCKET.get(`${wikiPrefix}${src}`);
     if (!leaseStillValid || !checkSrc || checkSrc.etag !== srcObj.etag) {
@@ -377,10 +380,7 @@ export async function moveDocument(
       };
     }
 
-    // Step 4: Retire source R2 object immediately while fenced lease is freshly renewed & verified.
-    await env.WIKI_BUCKET.delete(`${wikiPrefix}${src}`);
-
-    // Step 5: Commit immutable doc_id -> new canonical path in D1 (R03).
+    // Step 4: Commit immutable doc_id -> new canonical path in D1 (R03) + durable logical tombstone (F2).
     const existingDoc = await env.SEARCH_DB.prepare(
       "SELECT doc_id, revision FROM documents WHERE path = ? AND state = 'active' LIMIT 1",
     )
@@ -388,6 +388,14 @@ export async function moveDocument(
       .first<{ doc_id: string; revision: number }>();
     const docId = existingDoc?.doc_id || newImmutableDocId();
     const nextRev = (existingDoc?.revision ?? 0) + 1;
+
+    await recordRetiredPath(env, {
+      path: src,
+      retiredEtag: srcObj.etag,
+      docId,
+      reason: "moved",
+      targetPath: dst,
+    });
 
     if (existingDoc) {
       await env.SEARCH_DB.prepare(
@@ -463,7 +471,8 @@ export async function moveDocument(
         previous_path: src,
         path: dst,
         etag: copied.etag,
-        source_retired: true,
+        source_retired: false,
+        retirement_mode: "logical_tombstone",
         updated_backlinks: updatedBacklinks,
         ambiguous_backlinks: ambiguousBacklinks,
       },

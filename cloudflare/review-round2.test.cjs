@@ -5,7 +5,8 @@ const fs = require("node:fs");
 const { createHash, randomBytes } = require("node:crypto");
 const { Miniflare, convertV4MiniflareOptions } =
   require("node:module").createRequire(require.resolve("wrangler"))("miniflare");
-const { indexDocumentFromR2, reconcileCatalog } = require("../.wrangler/rate-test/services/indexer.js");
+const { indexDocumentFromR2, promoteAcceptedVectors, reconcileCatalog } = require("../.wrangler/rate-test/services/indexer.js");
+const { getIndexStatus } = require("../.wrangler/rate-test/services/catalog.js");
 const { hybridSearch } = require("../.wrangler/rate-test/services/retrieval.js");
 const { moveDocument } = require("../.wrangler/rate-test/services/structure.js");
 const { acquireDocLock } = require("../.wrangler/rate-test/policy/access.js");
@@ -350,12 +351,56 @@ test("F3: Provider unavailable -> restored repairs unchanged note; async Vectori
   assert.equal(semRes.data.mode_used, "semantic");
   assert.equal(semRes.data.hits[0].path, "notes/recovery-test.md");
 
-  // 3. Async Vectorize upsert returning { mutationId } -> reports vector_state="accepted" (not falsely ready!)
+  // 3. Async Vectorize upsert returning { mutationId } -> reports vector_state="accepted",
+  // getIndexStatus exposes separate vector_counts (accepted=1, ready=0), reconcile does NOT
+  // re-upsert while publishing, and promoteAcceptedVectors promotes to ready once visible!
   returnAsyncReceipt = true;
+  let asyncPublished = false;
+  let asyncUpsertCalls = 0;
+  const delayedVectorize = {
+    async upsert(records) {
+      asyncUpsertCalls++;
+      for (const r of records) vectorStore.set(r.id, r);
+      return { mutationId: "mut-async-001" };
+    },
+    async deleteByIds(ids) {
+      for (const id of ids) vectorStore.delete(id);
+    },
+    async query(vec, opts) {
+      if (!asyncPublished) return { matches: [] };
+      const matches = [];
+      for (const r of vectorStore.values()) {
+        if (opts?.filter?.generation && r.metadata?.generation !== opts.filter.generation) continue;
+        matches.push({ id: r.id, score: 0.99, metadata: r.metadata });
+      }
+      return { matches };
+    },
+  };
+  const envDelayed = { ...envWithProvider, WIKI_VECTORIZE: delayedVectorize };
   await bucket.put("wiki/notes/async-vis.md", "# Async Visibility\n\nDelayed publication.");
-  const asyncIdx = await indexDocumentFromR2(envWithProvider, "notes/async-vis.md");
+  const asyncIdx = await indexDocumentFromR2(envDelayed, "notes/async-vis.md");
   assert.equal(asyncIdx.vector_state, "accepted");
   assert.equal(asyncIdx.mutation_id, "mut-async-001");
+  assert.equal(asyncUpsertCalls, 1);
+
+  const statusBefore = await getIndexStatus(envDelayed, { actor: "dot", role: "agent", scope: "read" }, { prefix: "notes/" });
+  assert.equal(statusBefore.ok, true);
+  assert.equal(statusBefore.data.vector_counts.accepted, 1);
+
+  // Before publication: promoteAcceptedVectors keeps accepted, reconcile does NOT re-upsert!
+  const promoBefore = await promoteAcceptedVectors(envDelayed, 10);
+  assert.equal(promoBefore.promoted, 0);
+  assert.equal(promoBefore.still_pending, 1);
+  await reconcileCatalog(envDelayed, { resetCursor: true });
+  assert.equal(asyncUpsertCalls, 1, "Reconcile must NOT re-upsert while async mutation is accepted");
+
+  // After publication: promoteAcceptedVectors transitions accepted -> ready!
+  asyncPublished = true;
+  const promoAfter = await promoteAcceptedVectors(envDelayed, 10);
+  assert.equal(promoAfter.promoted, 1);
+  const statusAfter = await getIndexStatus(envDelayed, { actor: "dot", role: "agent", scope: "read" }, { prefix: "notes/" });
+  assert.equal(statusAfter.data.vector_counts.accepted, 0);
+  assert.equal(statusAfter.data.vector_counts.ready, 2);
 });
 
 test("F5: Backlink added after approved move preview is rejected with 409 plan_manifest_drift", async (t) => {

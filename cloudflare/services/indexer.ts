@@ -18,6 +18,7 @@ import { normalizePrefix } from "../middleware/path-guard";
 import {
   isFeatureEnabled,
   isIndexableWikiPath,
+  isPathRetired,
   isPathTrashed,
   newImmutableDocId,
   normalizeFolderPrefix,
@@ -570,7 +571,9 @@ export async function reconcileCatalog(
     if (!obj.key.startsWith(wikiPrefix)) continue;
     const relativePath = obj.key.slice(wikiPrefix.length);
     if (!isIndexableWikiPath(relativePath)) continue;
-    // R04: Never resurrect a tombstoned/trashed document if R2 retirement is pending.
+    // F2/R04: Never resurrect a logically retired (moved/trashed) object at its retired ETag.
+    // If a concurrent writer saved newer bytes (new ETag), it is NOT retired and WILL be indexed.
+    if (await isPathRetired(env, relativePath, obj.etag)) continue;
     if (await isPathTrashed(env, relativePath)) continue;
 
     scanned++;
@@ -667,4 +670,70 @@ export async function reconcileCatalog(
     .run();
 
   return { scanned, indexed, deleted, completed_pass: completedPass, next_cursor: nextCursor };
+}
+
+/**
+ * F3: Bounded visibility promotion for asynchronously accepted Vectorize mutations.
+ * Checks whether active-generation vectors for `vector_state = 'accepted'` documents
+ * are demonstrably queryable in Vectorize and promotes them to `'ready'` WITHOUT
+ * re-embedding or re-upserting while publication is still in flight.
+ */
+export async function promoteAcceptedVectors(
+  env: Env,
+  maxDocs = 20,
+  fetchImpl?: typeof fetch,
+): Promise<{ checked: number; promoted: number; still_pending: number }> {
+  if (!env.SEARCH_DB || !env.WIKI_VECTORIZE || !isFeatureEnabled(env.SEARCH_VECTOR)) {
+    return { checked: 0, promoted: 0, still_pending: 0 };
+  }
+  const provider = await resolveActiveEmbeddingProvider(env, fetchImpl);
+  if (!provider) return { checked: 0, promoted: 0, still_pending: 0 };
+
+  const { results } = await env.SEARCH_DB.prepare(
+    `SELECT doc_id, title FROM documents
+     WHERE state = 'active' AND vector_state = 'accepted' AND vector_generation = ?
+     ORDER BY updated_at ASC
+     LIMIT ?`,
+  )
+    .bind(provider.generation, Math.max(1, Math.min(50, maxDocs)))
+    .all<{ doc_id: string; title: string }>();
+
+  let checked = 0;
+  let promoted = 0;
+  let stillPending = 0;
+
+  for (const row of results) {
+    checked++;
+    try {
+      const firstChunk = await env.SEARCH_DB.prepare(
+        "SELECT chunk_id, heading, text FROM chunks WHERE doc_id = ? AND state = 'active' ORDER BY ordinal ASC LIMIT 1",
+      )
+        .bind(row.doc_id)
+        .first<{ chunk_id: string; heading: string; text: string }>();
+      const probeText = firstChunk ? `${firstChunk.heading}\n${firstChunk.text}`.slice(0, 400) : row.title;
+      const [probeVec] = await provider.embed([probeText], "query");
+      const queried = await env.WIKI_VECTORIZE.query(probeVec, {
+        topK: 10,
+        filter: { generation: provider.generation, visibility: "shared" },
+        returnMetadata: "all",
+      });
+      const visible = (queried.matches ?? []).some(
+        (m) => m.metadata?.doc_id === row.doc_id || (firstChunk && m.id === firstChunk.chunk_id),
+      );
+      if (visible) {
+        await env.SEARCH_DB.prepare(
+          "UPDATE documents SET vector_state = 'ready', updated_at = ? WHERE doc_id = ? AND vector_state = 'accepted'",
+        )
+          .bind(Date.now(), row.doc_id)
+          .run();
+        promoted++;
+      } else {
+        stillPending++;
+      }
+    } catch {
+      stillPending++;
+    }
+  }
+
+  return { checked, promoted, still_pending: stillPending };
 }
