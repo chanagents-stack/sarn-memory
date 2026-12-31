@@ -40,7 +40,7 @@ Configure in staging `wrangler.staging.jsonc` (or Cloudflare Dashboard variables
 |---|---|---|
 | `SEARCH_CATALOG` | `"true"` | Enables `wiki_list`, `wiki_search` (keyword/FTS5), `wiki_related`, `wiki_index_status` |
 | `AUTO_INDEX` | `"true"` | Enables durable outbox drain & bounded Cron reconciliation |
-| `OAUTH_ALLOW_EDIT` | `"true"` | Enables selectable L1/L2 consent on `/oauth/authorize` for internal Dot testing (keep `"false"` for public read-only plugin) |
+| `OAUTH_ALLOW_EDIT` | `"false"` | Use read-only OAuth for the first Dot cloud check |
 | `OAUTH_ALLOW_STRUCTURE` | `"false"` | Keep OFF in Phase A |
 | `STRUCTURE_TOOLS` | `"false"` | Keep OFF until Obsidian read-only sync projection is verified |
 | `TRASH_TOOLS` | `"false"` | Keep OFF until Obsidian read-only sync projection is verified |
@@ -60,9 +60,10 @@ Optional Cron trigger for Phase A `AUTO_INDEX`:
    - Test upgrading an existing legacy `read` key to `L2 Contributor` (without rotating secret) and downgrading back to `L1`.
    - Verify `L5`/`L6` agent presets and non-`[7,30,90]` expiries are rejected.
 2. **Dot OAuth (`/oauth/authorize` → `/oauth/mcp`):**
-   - Connect Dot using a dedicated managed `L2` key with `permission=edit`.
-   - Confirm `tools/list` exposes `wiki_index`, `wiki_read`, `wiki_write`, `wiki_list`, `wiki_search`, `wiki_related`, `wiki_index_status` and hides any unconsented add-ons.
-   - Test `wiki_list(prefix="notes/", query="mcp-test")`, `wiki_read`, and synthetic `wiki_write` with `If-None-Match: *` / `If-Match` + readback.
+   - Connect Dot with a dedicated managed L1 read key and use synthetic Wiki content.
+   - Confirm `tools/list` shows the granted read tools and omits `wiki_write` and unconsented add-ons.
+   - Call `wiki_index` and `wiki_read` through Dot cloud and record the result with the desktop offline.
+   - Run the elevated-consent regression in Miniflare. Enable L2 in remote staging only after the separate write decision.
    - Revoke test key and confirm `/oauth/mcp` immediately returns `401`.
 3. **Rollback Plan:**
    - Set `SEARCH_CATALOG="false"`, `AUTO_INDEX="false"`, `OAUTH_ALLOW_EDIT="false"` to immediately revert to baseline read-only MCP without touching R2 or D1 data.

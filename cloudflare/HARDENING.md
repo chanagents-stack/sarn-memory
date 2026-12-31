@@ -13,13 +13,13 @@ Wrangler อ่านกฎ R2 ไม่สำเร็จ (10000) จึงต�
 | หัวข้อ | กลไกที่ทดสอบในสาขา | ข้อจำกัดและงานก่อนเปิดใช้ |
 |---|---|---|
 | SEC-01 เขียนชนกัน | R2 onlyIf ตรวจพร้อมเขียน ทดสอบ Miniflare ได้ 200/412 ทั้งสร้างและอัปเดตพร้อมกัน ไฟล์นำเข้าชื่อซ้ำ 200/409 ตรวจการรวมและย้อนเนื้อหาด้วย ETag ใหม่ รวมถึง log/inbox พร้อมกัน | ยังไม่ได้ทดสอบ remote staging และไม่มี transaction ข้ามหลาย object |
-| SEC-02 ผู้ถือคีย์เกินสิทธิ์ | Google + TOTP และ D1 ของเว็บอยู่แยกจาก OAuth ตรวจ state, redirect, PKCE S256, DCR, resource, code reuse, refresh, revoked key, scope และปฏิเสธ cookie บน MCP เครื่องมือ read/index เท่านั้นสำหรับ OAuth | การยืนยันตัวตน OAuth ใช้ผู้ครอบครอง managed read key กับหน้า consent ไม่มีการผูก Google subject กับผู้มอบสิทธิ์ ยังต้องยืนยันเจ้าของและขอบเขต Dot จริง |
+| SEC-02 ผู้ถือคีย์เกินสิทธิ์ | Google + TOTP และ D1 ของเว็บอยู่แยกจาก OAuth ตรวจ state, redirect, PKCE S256, DCR, resource, code reuse, refresh, revoked key, scope และปฏิเสธ cookie บน MCP OAuth ให้สิทธิ์อ่านเป็นค่าเริ่มต้น ตัวเลือก edit และ curator ใน v1.5 ปิดไว้จนกว่าจะตั้ง flag | การยืนยันตัวตน OAuth ใช้ผู้ครอบครอง managed read key กับหน้า consent ไม่มีการผูก Google subject กับผู้มอบสิทธิ์ ยังต้องยืนยันเจ้าของและขอบเขต Dot จริง |
 | SEC-03 ใช้โควตาร่วมกัน | แยก read/write ต่อ actor ที่ยืนยันแล้ว ทดสอบคำขอเกิน 20 ครั้งใน fixture ได้ 429 และอีก actor อ่านได้ ตัวนับ auth/admin ปฏิเสธเมื่อ binding ไม่พร้อม | ไม่มีข้อมูล p95 หรือค่าใช้จ่ายจริง ยังไม่เปิด enforce ราย actor |
 | SEC-04 เนื้อหาไม่น่าเชื่อถือ | React escape ข้อความ HTML/URL ใน Markdown ทดสอบ CSP Report-Only แบบแฮชรายหน้าและ Permissions-Policy บน Wrangler local ครบหกหน้า API/หน้าบัญชี private no-store | ต้องทดสอบ Google callback, TOTP, โหมดมืดและกราฟหลังล็อกอินจริงก่อนบังคับ CSP ยังไม่มีปลายทางรวมรายงาน CSP |
 | SEC-05 สูญหายหรือย้อนสถานะสิทธิ์ | จำลองกู้ 15 objects เทียบ SHA-256 และ 3 ตาราง D1 เทียบทุกแถวใน namespace แยก RTO ส่วน restore 257 ms และไม่สูญการเขียนใน snapshot ที่หยุดเขียนแล้ว | ตัวเลขเฉพาะ fixture ไม่ได้วัด RPO/RTO Production ยังไม่มี retention, schedule หรือ backup จริงในงานนี้ |
 | SEC-06 ข้อมูลลับและ dependency | redacted scans, จำกัดรูปแบบ log, แก้ ws ที่ใช้ระหว่างพัฒนา ตรวจทั้ง prod และ dev | ต้องกำหนดผู้รับ alert และทดสอบการส่งแยกจาก Production |
 
-MCP เดิม /api/mcp ใช้ Bearer ราย Agent ต่อไป คีย์เดิมไม่ได้ถูกหมุนหรือเพิกถอน การนำคีย์ edit, ingest หรือ JSON เก่ามาใช้ผ่าน /oauth/mcp จะถูกปฏิเสธรวมถึง grant เดิมแม้ยังไม่หมดอายุ ไม่ควรใช้คีย์ของ Hermes แทนการทดสอบ Dot คีย์แบบ read อ่าน Wiki ส่วนที่แชร์ทั้งหมดได้ ต้องตรวจข้อมูลที่จะให้ Dot เห็นก่อนมอบสิทธิ์
+MCP เดิม /api/mcp ใช้ Bearer ราย Agent ต่อไป คีย์เดิมไม่ได้ถูกหมุนหรือเพิกถอน เมื่อปิด flag สิทธิ์สูง OAuth จะรับเฉพาะ managed read key และปฏิเสธ grant edit หรือ curator เดิม แม้โทเคนยังมีอายุ ไม่ควรใช้คีย์ของ Hermes แทนการทดสอบ Dot คีย์แบบ read อ่าน Wiki ส่วนที่แชร์ทั้งหมดได้ ต้องตรวจข้อมูลที่จะให้ Dot เห็นก่อนมอบสิทธิ์
 
 ## วิธีทดสอบและหลักฐาน
 
@@ -49,3 +49,8 @@ Edge local แสดงหน้าบัญชี จัดการคีย�
 6. เก็บ snapshot ที่เข้ารหัสแยกจาก sync ด้วยสิทธิ์อ่านเฉพาะบักเก็ต สำรอง wiki/, raw/, _events/ และ D1 รวมสถานะเพิกถอนและ MFA แยก secrets ในระบบที่จำกัดการเข้าถึง กำหนด retention และ RPO/RTO กับเจ้าของก่อนเริ่มจริง ระงับ write ชั่วคราว เก็บ manifest พร้อม checksum กู้เข้า namespace ใหม่ ตรวจแฮชและสิทธิ์ ห้ามใช้ snapshot สิทธิ์เก่าทับรายการเพิกถอนใหม่ ระงับคีย์หรือเซสชันที่ตรวจไม่ได้ และขอ consent ใหม่แทนการคืน grant เก่า
 7. บันทึกแต่ละ event ใต้ _events/ และลองปรับ log หรือ inbox ด้วย ETag สูงสุดหกครั้ง หากพบ projection_pending ตรวจ id เทียบ Markdown และเติมเฉพาะรายการที่ขาดด้วย ETag ล่าสุด หาก event_storage_failed หลังบันทึกหน้าแล้วให้ตรวจข้อมูลและกระทบยอดก่อน retry การเก็บไฟล์พร้อม event ไม่ใช่ธุรกรรมเดียว หลีกเลี่ยงการส่ง _events/ ไปยังผู้ไม่มีสิทธิ์ดู Inbox
 8. หลังอนุมัติเท่านั้นจึงทยอยปล่อยและตรวจ smoke แบบอ่าน ดู error rate, latency, limiter, D1/R2/KV และ cost หากผิดปกติหยุด write ก่อนย้อนโค้ด ตรวจสิทธิ์ OAuth เพราะเวอร์ชันเก่าอาจให้สิทธิ์เขียนอีกครั้ง การ rollback Worker ไม่ย้อนข้อมูลหรือ HSTS ใช้ max-age=0 ผ่าน HTTPS หากต้องถอน HSTS แยกต่างหาก
+
+
+## ตรวจซ้ำบน MCP v1.5
+
+ตรวจที่ 24de87c บน feat/mcp-upgrade-v1.5 ด้วย npm run build และ npm run test:all ทั้งสองคำสั่งคืน 0 รวม 63 tests ผ่าน ครอบคลุม OAuth, สิทธิ์คีย์, R2, UI, catalog และ regression ของ v1.5 ผลดิบอยู่ที่ .wrangler/review/v15-build.log และ .wrangler/review/v15-all.log คู่มือ staging ใช้ Dot แบบอ่านอย่างเดียวสำหรับการเชื่อมต่อครั้งแรก และทดสอบ OAuth แบบแก้ไขกับข้อมูลจำลองใน Miniflare
