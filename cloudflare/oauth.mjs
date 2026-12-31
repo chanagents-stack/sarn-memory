@@ -75,22 +75,13 @@ function allowedOAuthAddons(env) {
   return ADDON_CAPABILITIES.filter(c => !c.startsWith("agent.") || env.A2A_TOOLS === "true");
 }
 
-const addonLabels = {
-  "memory.ingest": "นำเข้าไฟล์ต้นทาง",
-  "index.manage": "จัดการ Index และงาน Reindex",
-  "history.read": "อ่านประวัติเอกสาร",
-  "activity.read": "อ่านไทม์ไลน์กิจกรรม",
-  "agent.register": "ลงทะเบียน Agent ของตนเอง",
-  "agent.send": "ส่งงานไปยัง Agent และ Broadcast",
-  "agent.inbox": "อ่าน Inbox ของตนเองและ Broadcast",
-};
-
 function effectiveGrantCaps(props, env) {
-  // Previously issued grants never gain newly introduced capabilities.
+  // Base role capabilities are capped by the consented OAuth permission level.
+  // Add-on capabilities are pulled directly from the Agent Key (intersected in
+  // resolvePrincipal) whenever OAUTH_ALLOW_ADDONS is enabled.
   const base = oauthGrantCapabilities(props.permission);
-  const selected = Array.isArray(props.grantCaps) ? props.grantCaps : base;
-  const allowed = new Set([...base, ...allowedOAuthAddons(env)]);
-  return selected.filter(c => allowed.has(c));
+  const addons = allowedOAuthAddons(env);
+  return [...new Set([...base, ...addons])];
 }
 
 async function authorize(req, env) {
@@ -112,11 +103,13 @@ async function authorize(req, env) {
     const nonce = randomToken();
     const binding = await sha256Base64Url(nonce + req.url);
     const hasElevated = allowedPerms.length > 1;
-    const addons = allowedOAuthAddons(env);
-    const addonControl = addons.length ? `<fieldset><legend>สิทธิ์เสริม (เลือกเฉพาะที่คีย์ได้รับอนุญาต)</legend>${addons.map(c => `<label><input type="checkbox" name="addon" value="${c}"> ${addonLabels[c]}</label>`).join("")}</fieldset>` : "";
+    const addonsEnabled = allowedOAuthAddons(env).length > 0;
     const summaryText = hasElevated
-      ? "อนุญาตให้ Dot / ChatGPT เชื่อมต่อ SARN MCP ตามระดับสิทธิ์ที่เลือกสูงสุด 7 วัน หรือจนกว่าคีย์จะหมดอายุหรือถูกเพิกถอน ระบบจะจำกัดสิทธิ์ไม่เกินขอบเขตที่ยินยอมในหน้านี้เสมอ"
+      ? "อนุญาตให้ Dot / ChatGPT เชื่อมต่อ SARN MCP ตามระดับสิทธิ์ที่เลือกสูงสุด 7 วัน หรือจนกว่าคีย์จะหมดอายุหรือถูกเพิกถอน ระบบจะจำกัดระดับสิทธิ์หลักไม่เกินขอบเขตที่ยินยอมในหน้านี้เสมอ"
       : "อนุญาตให้ ChatGPT อ่าน Wiki เท่านั้นผ่าน SARN MCP สูงสุด 7 วัน หรือจนกว่าคีย์จะหมดอายุหรือถูกเพิกถอน ระบบเก็บคีย์แบบเข้ารหัสใน Cloudflare KV และส่งเฉพาะโทเคน OAuth ให้ ChatGPT";
+    const permissionHint = addonsEnabled
+      ? "<p>คีย์ต้องมีสิทธิ์ตรงกับระดับที่เลือก ส่วนสิทธิ์เสริม (Add-ons) จะดึงตรงจากที่ตั้งค่าไว้บนคีย์ในหน้าจัดการคีย์โดยอัตโนมัติ</p>"
+      : "<p>คีย์ต้องมีสิทธิ์ตรงกับระดับที่เลือก</p>";
     const permissionControl = hasElevated
       ? `<label>ระดับสิทธิ์ที่อนุญาต<select name="permission" required>
 <option value="read">อ่านและค้นหาเท่านั้น (L1 Reader)</option>
@@ -125,20 +118,19 @@ ${allowedPerms.includes("curator") ? '<option value="curator">อ่าน เ�
 ${allowedPerms.includes("maintainer") ? '<option value="maintainer">อ่าน เขียน จัดระเบียบ กู้คืนประวัติ และถังขยะ (L4 Maintainer)</option>' : ""}
 ${allowedPerms.includes("ingest") ? '<option value="ingest">นำเข้าข้อมูลเท่านั้น (Legacy Ingest)</option>' : ""}
 </select></label>
-<p>คีย์ต้องมีสิทธิ์ตรงกับระดับที่เลือก สิทธิ์เสริมต้องเลือกและมีอยู่ในคีย์จริง</p>`
+${permissionHint}`
       : `<p>ใช้คีย์เฉพาะ ChatGPT ที่มีสิทธิ์อ่าน Wiki เท่านั้น คีย์แก้ไขและนำเข้าใช้เชื่อมต่อไม่ได้</p>
 <input type="hidden" name="permission" value="read">`;
     return new Response(
       `<!doctype html><html lang="th"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>เชื่อมต่อ ChatGPT · SARN</title>
-<style>body{font:17px/1.65 system-ui;background:#181b15;color:#fff8f0;margin:8vh auto;max-width:29rem;padding:1.5rem}h1,a{color:#ffd9c8}input,select,button{font:inherit;padding:.6rem;border-radius:.5rem;border:none}input,select{display:block;width:100%;box-sizing:border-box;margin:.25rem 0 1rem}button{background:#ffd9c8;cursor:pointer}button+button{background:#ccc}input[type=checkbox]{display:inline;width:auto;margin:.35rem}fieldset label{display:block}</style>
+<style>body{font:17px/1.65 system-ui;background:#181b15;color:#fff8f0;margin:8vh auto;max-width:29rem;padding:1.5rem}h1,a{color:#ffd9c8}input,select,button{font:inherit;padding:.6rem;border-radius:.5rem;border:none}input,select{display:block;width:100%;box-sizing:border-box;margin:.25rem 0 1rem}button{background:#ffd9c8;cursor:pointer}button+button{background:#ccc}</style>
 <h1>SARN · เชื่อมต่อ ChatGPT</h1>
 <p>${summaryText}</p>
 <p><a href="/connect/keys/" target="_blank" rel="noopener noreferrer">จัดการคีย์ผ่านบัญชี SARN</a></p>
 <form method="post" autocomplete="off"><input type="hidden" name="nonce" value="${nonce}">
 <label>SARN Agent Key<input name="key" type="password" required maxlength="8192" autocomplete="off"></label>
 ${permissionControl}
-${addonControl}
 <button name="decision" value="allow">อนุญาต</button> <button name="decision" value="deny" formnovalidate>ยกเลิก</button></form></html>`,
       {
         headers: {
@@ -195,17 +187,13 @@ ${addonControl}
         ? "ระดับสิทธิ์ของคีย์ไม่ตรงกับระดับที่เลือก (เช่น เลือก L3 Curator แต่คีย์เป็น L1/L2) — กรุณาปรับระดับคีย์ที่หน้า /connect/keys/ หรือเลือกระดับให้ตรงกับคีย์แล้วลองใหม่"
         : "คีย์ไม่ถูกต้อง หมดอายุ หรือถูกเพิกถอนแล้ว — กรุณาตรวจสอบคีย์ในหน้า /connect/keys/ แล้วลองใหม่",
     );
-  const requestedAddons = [...new Set(data.getAll("addon"))];
   const keyCaps = resolveCapabilitiesForKey({
     scope: who.scope,
     preset: who.preset,
     capabilitiesJson: JSON.stringify(who.capabilities ?? []),
     catalogEnabled: env.SEARCH_CATALOG === "true",
   });
-  if (requestedAddons.some(c => !allowedOAuthAddons(env).includes(c) || !keyCaps.has(c))) {
-    return error(403, "สิทธิ์เสริม (Add-on) ที่เลือกไม่ได้ถูกเปิดให้คีย์นี้ — กรุณาเอาติ๊กออกหรือเพิ่ม Add-on ให้คีย์ที่หน้า /connect/keys/ ก่อนแล้วลองใหม่");
-  }
-  const grantCaps = [...new Set([...oauthGrantCapabilities(requestedPerm), ...requestedAddons])].filter(c => keyCaps.has(c));
+  const grantCaps = [...new Set([...oauthGrantCapabilities(requestedPerm), ...allowedOAuthAddons(env)])].filter(c => keyCaps.has(c));
   if (!grantCaps.length) return error(403, "คีย์นี้ไม่มีสิทธิ์ที่สามารถอนุญาตผ่าน OAuth ได้");
   const grant = await auth.completeAuthorization({
     request: a,

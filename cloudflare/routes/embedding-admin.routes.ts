@@ -166,7 +166,7 @@ export async function handleEmbeddingAdmin(
         await saveNineRouterKey(env, approvedBaseUrl, String(body.api_key));
       }
       if (clearCf) {
-        await clearNineRouterCfAccess(env);
+        await clearNineRouterCfAccess(env, approvedBaseUrl);
       } else if (hasCfId) {
         await saveNineRouterCfAccess(env, approvedBaseUrl, {
           clientId: String(body.cf_access_client_id),
@@ -266,20 +266,44 @@ export async function handleEmbeddingAdmin(
   }
 
   if (pathname === "/api/admin/embedding/test") {
+    const testStart = Date.now();
+    const steps: Array<{ at_ms: number; stage: string; status: "ok" | "warn" | "error"; detail: string }> = [];
+    const logStep = (stage: string, status: "ok" | "warn" | "error", detail: string) => {
+      steps.push({ at_ms: Math.max(0, Date.now() - testStart), stage, status, detail });
+    };
+
     const profile = await searchDb.prepare(
       "SELECT * FROM embedding_profiles WHERE profile_id = 'default'",
     ).first<EmbeddingProfileRecord>();
-    if (!profile) return reply({ error: "profile_not_configured" }, 404);
+    if (!profile) {
+      logStep("load_profile", "error", "ไม่พบโปรไฟล์ที่บันทึกไว้ในฐานข้อมูล");
+      return reply({ ok: false, error: "profile_not_configured", steps }, 404);
+    }
+    logStep(
+      "load_profile",
+      "ok",
+      `โหลดโปรไฟล์ ${profile.provider} · โมเดล ${profile.model_id} · ${profile.expected_dimensions} มิติ`,
+    );
 
     try {
       if (profile.provider === "9router") {
         const baseUrl = validateApprovedBaseUrl(profile.base_url ?? "");
         if (!approvedBaseUrl?.startsWith("https:") || baseUrl !== approvedBaseUrl) {
-          return reply({ error: "base_url_not_approved" }, 400);
+          logStep("validate_url", "error", "URL ไม่ตรงกับ NINEROUTER_BASE_URL ที่อนุญาตบน Worker");
+          return reply({ ok: false, error: "base_url_not_approved", steps }, 400);
         }
         const apiKey = await nineRouterKey(env, baseUrl);
-        if (!apiKey) return reply({ error: "credential_missing" }, 400);
+        if (!apiKey) {
+          logStep("load_credentials", "error", "ไม่พบ 9Router API Key ในระบบจัดเก็บคีย์เข้ารหัส");
+          return reply({ ok: false, error: "credential_missing", steps }, 400);
+        }
         const cfAccess = await nineRouterCfAccess(env, baseUrl).catch(() => undefined);
+        logStep(
+          "load_credentials",
+          cfAccess ? "ok" : "warn",
+          `9Router API Key: พร้อมใช้งาน · Cloudflare Access Token: ${cfAccess ? "พร้อมใช้งาน" : "ไม่ได้ตั้งค่า"}`,
+        );
+
         const adapter = new NineRouterEmbeddingProvider({
           baseUrl,
           apiKey,
@@ -289,30 +313,57 @@ export async function handleEmbeddingAdmin(
           dimensions: profile.expected_dimensions,
           upstreamIdentity: profile.upstream_identity,
         });
-        const models = await adapter.discoverModels().catch(() => null);
+
+        const discoverStart = Date.now();
+        let models: Array<{ id: string; dimensions?: number; owned_by?: string }> | null = null;
+        try {
+          models = await adapter.discoverModels();
+          logStep("discover_models", "ok", `GET /models/embedding สำเร็จ (พบ ${models.length} โมเดล · ${Date.now() - discoverStart} ms)`);
+        } catch (discErr) {
+          const discCode = discErr instanceof Error ? discErr.message : "unavailable";
+          logStep("discover_models", "warn", `GET /models/embedding ไม่สำเร็จ (${discCode}) — ดำเนินการทดสอบ POST /embeddings ต่อ`);
+        }
+
+        logStep("embed_request", "ok", `ส่งคำขอ POST ${baseUrl}/embeddings (2 ข้อความจำลอง, dimensions=${profile.expected_dimensions})`);
         const result = await runSyntheticEmbeddingTest(adapter);
-        return reply({ ...result, discovered_models: models });
+        logStep(
+          "embed_response",
+          "ok",
+          `ได้รับเวกเตอร์ครบ ${result.dimensions} มิติ (${result.latency_ms} ms · Cosine ${result.consistency_cosine})`,
+        );
+        return reply({ ...result, discovered_models: models, steps });
       }
-      if (!env.AI) return reply({ error: "workers_ai_not_bound" }, 503);
+      if (!env.AI) {
+        logStep("check_binding", "error", "ยังไม่ได้ผูก Cloudflare Workers AI (env.AI)");
+        return reply({ ok: false, error: "workers_ai_not_bound", steps }, 503);
+      }
+      logStep("embed_request", "ok", `เรียก Workers AI (${profile.model_id}, expected=${profile.expected_dimensions} มิติ)`);
       const adapter = new WorkersAiEmbeddingProvider(env.AI, profile.model_id, profile.expected_dimensions);
-      return reply(await runSyntheticEmbeddingTest(adapter));
+      const result = await runSyntheticEmbeddingTest(adapter);
+      logStep(
+        "embed_response",
+        "ok",
+        `ได้รับเวกเตอร์ครบ ${result.dimensions} มิติ (${result.latency_ms} ms · Cosine ${result.consistency_cosine})`,
+      );
+      return reply({ ...result, steps });
     } catch (err) {
+      let errCode = "provider_test_failed";
       if (err instanceof Error && err.name === "AbortError") {
-        return reply({ ok: false, error: "provider_timeout" }, 502);
+        errCode = "provider_timeout";
+      } else if (err instanceof SyntaxError) {
+        errCode = "invalid_embedding_response";
+      } else {
+        const code = err instanceof Error ? err.message : "";
+        if (/redirect/i.test(code)) {
+          errCode = "provider_redirect_blocked";
+        } else if (/^(?:provider_http_[1-5][0-9]{2}|invalid_embedding_response|invalid_embedding_index|invalid_model_list|embedding_dimension_mismatch|embedding_cardinality_mismatch|embedding_non_finite_value|embedding_dimensions_unsupported)$/.test(code)) {
+          errCode = code;
+        } else if (err instanceof TypeError) {
+          errCode = "provider_unreachable";
+        }
       }
-      if (err instanceof SyntaxError) {
-        return reply({ ok: false, error: "invalid_embedding_response" }, 502);
-      }
-      const code = err instanceof Error ? err.message : "";
-      if (/redirect/i.test(code)) {
-        return reply({ ok: false, error: "provider_redirect_blocked" }, 502);
-      }
-      const known = /^(?:provider_http_[1-5][0-9]{2}|invalid_embedding_response|invalid_embedding_index|invalid_model_list|embedding_dimension_mismatch|embedding_cardinality_mismatch|embedding_non_finite_value|embedding_dimensions_unsupported)$/.test(code);
-      if (known) return reply({ ok: false, error: code }, 502);
-      if (err instanceof TypeError) {
-        return reply({ ok: false, error: "provider_unreachable" }, 502);
-      }
-      return reply({ ok: false, error: "provider_test_failed" }, 502);
+      logStep("embed_response", "error", `ล้มเหลวด้วยรหัส ${errCode}`);
+      return reply({ ok: false, error: errCode, steps }, 502);
     }
   }
 

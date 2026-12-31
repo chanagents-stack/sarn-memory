@@ -17,3 +17,28 @@
 .card button { padding: .55rem .8rem; font: inherit; border: 1px solid currentColor; border-radius: 7px; cursor: pointer; }
 .card button:disabled { opacity: .55; cursor: default; }
 .error { border-inline-start: 4px solid #d65545; padding-inline-start: .75rem; }
+.preview { margin: 0 0 1rem; padding: .75rem .9rem; border-radius: 9px; background: color-mix(in srgb, currentColor 7%, transparent); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .82rem; line-height: 1.5; overflow-x: auto; white-space: pre-wrap; word-break: break-word; }
+.primaryBtn { font-weight: 600; background: color-mix(in srgb, currentColor 12%, transparent); display: inline-flex; align-items: center; gap: .5rem; }
+.hint { font-size: .88rem; opacity: .8; margin: .4rem 0 0; }
+.spinner { width: 14px; height: 14px; border: 2px solid color-mix(in srgb, currentColor 25%, transparent); border-top-color: currentColor; border-radius: 50%; display: inline-block; animation: spin .75s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.resultBox { margin-top: 1rem; padding: .9rem 1rem; border-radius: 10px; border: 1px solid color-mix(in srgb, currentColor 22%, transparent); }
+.resultWait { border-inline-start: 4px solid #d4a72c; display: flex; align-items: center; gap: .6rem; }
+.resultOk { border-inline-start: 4px solid #2ea043; background: color-mix(in srgb, #2ea043 8%, transparent); }
+.resultErr { border-inline-start: 4px solid #d65545; background: color-mix(in srgb, #d65545 8%, transparent); }
+.resultHead { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem; margin-bottom: .5rem; font-weight: 600; }
+.badge { font-size: .8rem; padding: .15rem .5rem; border-radius: 999px; border: 1px solid currentColor; }
+.metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: .6rem; margin: .6rem 0 0; }
+.metrics dt { font-size: .78rem; opacity: .75; }
+.metrics dd { margin: .15rem 0 0; font-weight: 600; word-break: break-word; }
+.logBox { margin-top: 1rem; border-radius: 10px; border: 1px solid color-mix(in srgb, currentColor 22%, transparent); background: color-mix(in srgb, currentColor 5%, transparent); overflow: hidden; }
+.logHead { display: flex; align-items: center; justify-content: space-between; gap: .5rem; padding: .5rem .85rem; border-bottom: 1px solid color-mix(in srgb, currentColor 15%, transparent); font-size: .82rem; font-weight: 600; }
+.logClear { padding: .2rem .55rem !important; font-size: .78rem !important; }
+.logList { list-style: none; margin: 0; padding: .6rem .85rem; max-height: 240px; overflow-y: auto; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .8rem; line-height: 1.55; display: grid; gap: .3rem; }
+.logRow { display: flex; align-items: baseline; gap: .55rem; word-break: break-word; }
+.logTime { opacity: .65; flex: 0 0 auto; font-variant-numeric: tabular-nums; }
+.logTag { flex: 0 0 auto; font-size: .72rem; padding: .05rem .35rem; border-radius: 4px; border: 1px solid currentColor; text-transform: uppercase; }
+.logInfo .logTag { opacity: .75; }
+.logOk .logTag { color: #2ea043; border-color: #2ea043; }
+.logWarn .logTag { color: #d4a72c; border-color: #d4a72c; }
+.logErr .logTag { color: #d65545; border-color: #d65545; }

@@ -18,7 +18,7 @@ const all = [...maintain,"wiki_reindex","wiki_index_job","wiki_index_cancel","me
 async function schema(db, path) {
   await db.exec(fs.readFileSync(path,"utf8").split(/\r?\n/).filter(l=>!l.trim().startsWith("--")).join(" ").replace(/\s+/g," ").replaceAll("; ",";\n").trim());
 }
-test("isolated OAuth staging: all 26 tools, L1–L4, explicit add-ons, direct invocation and revocation", async t => {
+test("isolated OAuth staging: all 26 tools, L1–L4, key-driven add-ons, direct invocation and revocation", async t => {
   const mf = new Miniflare(convertV4MiniflareOptions({
     modules:true, scriptPath:".wrangler/oauth-dist/oauth.js", compatibilityDate:"2025-05-01",
     kvNamespaces:["OAUTH_KV"], d1Databases:["KEY_DB","SEARCH_DB"], r2Buckets:["WIKI_BUCKET"],
@@ -44,16 +44,16 @@ test("isolated OAuth staging: all 26 tools, L1–L4, explicit add-ons, direct in
       .bind(id,hash(key),actor,scope,preset,JSON.stringify(extra),JSON.stringify(prefixes),Date.now()+3600000).run();
     return {id,key,actor};
   }
-  async function consent(key,permission,extra=[],expected=303) {
+  async function consent(key,permission,expected=303) {
   const {client_id}=await (await check(await jsonPost("/oauth/register",{redirect_uris:[redirect_uri],token_endpoint_auth_method:"none",grant_types:["authorization_code","refresh_token"],response_types:["code"],client_name:"synthetic-staging"}),201)).json();
     const verifier=rand(32), state=rand(16);
     const path="/oauth/authorize?"+new URLSearchParams({client_id,redirect_uri,resource,state,scope:"sarn.agent offline_access",response_type:"code",code_challenge_method:"S256",code_challenge:hash(verifier)});
     const form=await check(await send(path));
     const cookie=form.headers.get("set-cookie").split(";")[0], html=await form.text();
     assert.equal(form.headers.get("referrer-policy"),"origin");
+    assert.doesNotMatch(html, /name="addon"/, "Add-on checkboxes should not be rendered on OAuth consent");
     const nonce=html.match(/name="nonce" value="([^"]+)"/)[1];
     const body=new URLSearchParams({key:key.key,nonce,permission,decision:"allow"});
-    for(const addon of extra) body.append("addon",addon);
     const result=await check(await send(path,{method:"POST",headers:{origin:base,cookie,"content-type":"application/x-www-form-urlencoded"},body:body.toString()}),expected);
     if(expected!==303)return;
     const loc=new URL(result.headers.get("location"));
@@ -78,14 +78,14 @@ test("isolated OAuth staging: all 26 tools, L1–L4, explicit add-ons, direct in
     return JSON.parse(r.result.content[0].text);
   }
   const k1=await issue("stage_l1","L1"),k2=await issue("stage_l2","L2"),
-    k3=await issue("stage_l3","L3"),k4=await issue("stage_l4","L4",addons);
+    k3=await issue("stage_l3","L3"),k4=await issue("stage_l4_plain","L4"),
+    k4Full=await issue("stage_l4","L4",addons);
   const t1=await consent(k1,"read"),t2=await consent(k2,"edit"),t3=await consent(k3,"curator"),
-    t4=await consent(k4,"maintainer"),full=await consent(k4,"maintainer",addons);
+    t4=await consent(k4,"maintainer"),full=await consent(k4Full,"maintainer");
   await exact(t1,read);await exact(t2,write);await exact(t3,curator);await exact(t4,maintain);await exact(full,all);
   assert.equal(all.length,26);
-  await consent(k1,"maintainer",[],403);
-  await consent(k3,"curator",["index.manage"],403);
-  await consent(k1,"read",["agent.send"],403);
+  await consent(k1,"maintainer",403);
+  await consent(k2,"curator",403);
   await call(t1,"wiki_write",{path:"notes/forbidden.md",content:"blocked",if_none_match:"*"},false);
   await call(t2,"wiki_move",{path:"notes/x.md",destination:"notes/y.md",if_match:"x"},false);
   await call(t3,"wiki_trash",{path:"notes/x.md",if_match:"x"},false);
@@ -134,18 +134,18 @@ test("isolated OAuth staging: all 26 tools, L1–L4, explicit add-ons, direct in
   await check(await jsonPost("/api/agents/send",{to_agent:"stage_l4",subject:"blocked",task:"blocked"},
     {Authorization:"Bearer "+k1.key,"X-Sarn-OAuth-Grant-Caps":"agent.send"}),403);
   await check(await send("/api/agents/inbox",{headers:{Authorization:"Bearer "+k1.key}}),403);
-  // Recheck actual key caps on every request. A previously approved grant cannot
-  // gain newly added abilities, and removed abilities take effect immediately.
-  await keydb.prepare("UPDATE agent_keys SET capabilities_json='[]' WHERE id=?").bind(k4.id).run();
+  // Recheck actual key caps on every request. Add-on changes on the key take
+  // effect immediately without reconnecting OAuth.
+  await keydb.prepare("UPDATE agent_keys SET capabilities_json='[]' WHERE id=?").bind(k4Full.id).run();
   await exact(full,maintain);
   await call(full,"memory_ingest",{filename:"blocked.txt",content:"blocked"},false);
-  await keydb.prepare("UPDATE agent_keys SET capabilities_json=? WHERE id=?").bind(JSON.stringify(addons),k4.id).run();
-  await exact(t4,maintain);
+  await keydb.prepare("UPDATE agent_keys SET capabilities_json=? WHERE id=?").bind(JSON.stringify(addons),k4Full.id).run();
+  await exact(full,all);
   // Forged grant header does not broaden low-level token.
   const forged=await rpc(t1,"tools/list",{},{"X-Sarn-OAuth-Grant-Caps":"document.write,agent.send"});
   assert.deepEqual(forged.result.tools.map(x=>x.name).sort(),[...read].sort());
   const scoped=await issue("stage_scoped","L3",["agent.send"],["notes/"]);
-  const scopedToken=await consent(scoped,"curator",["agent.send"]);
+  const scopedToken=await consent(scoped,"curator");
   assert.ok(!(await listed(scopedToken)).includes("agent_send"));
   assert.ok(!(await listed(scopedToken)).includes("wiki_index"));
   await call(scopedToken,"wiki_write",{path:"concepts/blocked.md",content:"blocked",if_none_match:"*"},false);

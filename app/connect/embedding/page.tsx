@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { sessionChanged, useSession } from "@/components/Session";
 import styles from "./embedding.module.css";
@@ -23,9 +23,33 @@ type Settings = {
   csrf: string;
   writeUntil: number;
 };
-type TestResult = {
-  model: string; dimensions: number; latency_ms: number; consistency_cosine: number;
+type ServerStep = {
+  at_ms: number;
+  stage: string;
+  status: "ok" | "warn" | "error";
+  detail: string;
 };
+type LogEntry = {
+  id: number;
+  time: string;
+  source: "client" | "worker";
+  level: "info" | "ok" | "warn" | "error";
+  text: string;
+};
+type TestResult = {
+  model: string;
+  dimensions: number;
+  latency_ms: number;
+  consistency_cosine: number;
+  generation?: string;
+  discovered_models?: Array<{ id: string }> | null;
+  steps?: ServerStep[];
+};
+type TestState =
+  | { kind: "idle" }
+  | { kind: "running"; elapsedMs: number }
+  | { kind: "success"; data: TestResult; elapsedMs: number }
+  | { kind: "error"; code: string; httpStatus?: number; message: string; elapsedMs: number };
 const messages: Record<string, string> = {
   search_db_not_bound: "ยังไม่ได้ผูกฐานข้อมูล SEARCH_DB กับ Worker กรุณาตรวจการตั้งค่า Cloudflare",
   admin_required: "หน้านี้เปิดให้เฉพาะผู้ดูแลระบบเท่านั้น",
@@ -72,9 +96,22 @@ function formatError(code: string, fallback: string): string {
   return code ? `${fallback} (รหัส: ${code})` : fallback;
 }
 
+class ApiError extends Error {
+  status: number;
+  steps?: ServerStep[];
+  constructor(code: string, status: number, steps?: ServerStep[]) {
+    super(code);
+    this.status = status;
+    this.steps = steps;
+  }
+}
+
 async function readResponse<T>(response: Response): Promise<T> {
-  const data = await response.json();
-  if (!response.ok || data.ok === false) throw new Error(data.error || "request_failed");
+  const data = await response.json().catch(() => ({} as Record<string, unknown>));
+  if (!response.ok || data.ok === false) {
+    const steps = Array.isArray(data.steps) ? (data.steps as ServerStep[]) : undefined;
+    throw new ApiError(typeof data.error === "string" ? data.error : "request_failed", response.status, steps);
+  }
   return data as T;
 }
 
@@ -90,7 +127,23 @@ export default function EmbeddingPage() {
   const [error, setError] = useState("");
   const [code, setCode] = useState("");
   const [needsMfa, setNeedsMfa] = useState(false);
-  const [result, setResult] = useState<TestResult>();
+  const [testState, setTestState] = useState<TestState>({ kind: "idle" });
+  const [logs, setLogs] = useState<LogEntry[]>([]);
+  const logSeq = useRef(0);
+  const logEndRef = useRef<HTMLOListElement>(null);
+
+  function pushLog(source: "client" | "worker", level: "info" | "ok" | "warn" | "error", text: string, elapsedMs?: number) {
+    const label = elapsedMs !== undefined
+      ? `+${(elapsedMs / 1000).toFixed(2)}s`
+      : new Date().toLocaleTimeString("th-TH", { hour12: false });
+    logSeq.current += 1;
+    setLogs(prev => [...prev.slice(-49), { id: logSeq.current, time: label, source, level, text }]);
+  }
+
+  useEffect(() => {
+    const el = logEndRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [logs]);
 
   function fetchSettings(signal?: AbortSignal) {
     return fetch(endpoint + "/profile", {cache:"no-store", signal}).then(readResponse<Settings>);
@@ -100,7 +153,7 @@ export default function EmbeddingPage() {
     const controller = new AbortController();
     setSettings(undefined);
     setDraft(emptyProfile);
-    setResult(undefined);
+    setTestState({ kind: "idle" });
     setDirty(false);
     setError("");
     setNotice("");
@@ -125,7 +178,7 @@ export default function EmbeddingPage() {
   function change<K extends keyof Profile>(field: K, value: Profile[K]) {
     setDraft(previous => ({...previous, [field]:value}));
     setDirty(true);
-    setResult(undefined);
+    setTestState({ kind: "idle" });
     setNotice("");
   }
 
@@ -138,7 +191,33 @@ export default function EmbeddingPage() {
     }
     setBusy(true);
     setNotice("");
-    setResult(undefined);
+    const startedAt = Date.now();
+    let timer: number | undefined;
+    let nextHeartbeat = 2000;
+    if (action === "test") {
+      setLogs([]);
+      setTestState({ kind: "running", elapsedMs: 0 });
+      pushLog("client", "info", `เริ่มทดสอบโปรไฟล์ ${draft.provider === "9router" ? "9Router" : "Workers AI"} (${draft.model_id || "-"}, ${draft.expected_dimensions} มิติ)`, 0);
+      if (draft.provider === "9router") {
+        pushLog(
+          "client",
+          settings.credential_configured && settings.cf_access_configured ? "ok" : "warn",
+          `ตรวจสถานะเบื้องต้น: API Key (${settings.credential_configured ? "ตั้งค่าแล้ว" : "ยังไม่ตั้งค่า"}) · CF Access (${settings.cf_access_configured ? "ตั้งค่าแล้ว" : "ยังไม่ตั้งค่า"})`,
+          Date.now() - startedAt,
+        );
+      }
+      pushLog("client", "info", "ส่งคำขอ POST /api/admin/embedding/test ไปยัง Cloudflare Worker…", Date.now() - startedAt);
+      timer = window.setInterval(() => {
+        const elapsed = Date.now() - startedAt;
+        setTestState({ kind: "running", elapsedMs: elapsed });
+        if (elapsed >= nextHeartbeat) {
+          pushLog("client", "info", `กำลังรอการตอบกลับจากปลายทาง… (${(elapsed / 1000).toFixed(1)}s / timeout 15s)`, elapsed);
+          nextHeartbeat += 3000;
+        }
+      }, 100);
+    } else {
+      setTestState({ kind: "idle" });
+    }
     try {
       const data = {
         provider: draft.provider,
@@ -162,13 +241,36 @@ export default function EmbeddingPage() {
         setDirty(false);
         setNotice("บันทึกโปรไฟล์เรียบร้อย");
       } else {
-        setResult(await readResponse<TestResult>(response));
+        const resData = await readResponse<TestResult>(response);
+        if (Array.isArray(resData.steps)) {
+          for (const st of resData.steps) {
+            pushLog("worker", st.status, `[${st.stage}] ${st.detail}`, st.at_ms);
+          }
+        }
+        const totalMs = Date.now() - startedAt;
+        pushLog("client", "ok", `เสร็จสิ้น: เชื่อมต่อสำเร็จ (${resData.dimensions} มิติ · ${resData.latency_ms} ms)`, totalMs);
+        setTestState({ kind: "success", data: resData, elapsedMs: totalMs });
       }
     } catch (err) {
       const key = err instanceof Error ? err.message : "";
+      const httpStatus = err instanceof ApiError ? err.status : undefined;
+      const serverSteps = err instanceof ApiError ? err.steps : undefined;
       if (key === "step_up_required") setNeedsMfa(true);
-      setError(formatError(key, "ดำเนินการไม่สำเร็จ กรุณาตรวจการตั้งค่าแล้วลองใหม่"));
+      const formatted = formatError(key, "ดำเนินการไม่สำเร็จ กรุณาตรวจการตั้งค่าแล้วลองใหม่");
+      if (action === "test") {
+        if (Array.isArray(serverSteps)) {
+          for (const st of serverSteps) {
+            pushLog("worker", st.status, `[${st.stage}] ${st.detail}`, st.at_ms);
+          }
+        }
+        const totalMs = Date.now() - startedAt;
+        pushLog("client", "error", `สิ้นสุดด้วยข้อผิดพลาด${httpStatus ? ` (HTTP ${httpStatus})` : ""}: ${key || "network_error"}`, totalMs);
+        setTestState({ kind: "error", code: key || "network_error", httpStatus, message: formatted, elapsedMs: totalMs });
+      } else {
+        setError(formatted);
+      }
     } finally {
+      if (timer !== undefined) window.clearInterval(timer);
       setBusy(false);
     }
   }
@@ -189,7 +291,7 @@ export default function EmbeddingPage() {
     setBusy(true);
     setError("");
     setNotice("");
-    setResult(undefined);
+    setTestState({ kind: "idle" });
     try {
       await readResponse(await fetch(endpoint + "/credential", {
         method:"POST", cache:"no-store",
@@ -224,7 +326,7 @@ export default function EmbeddingPage() {
     setBusy(true);
     setError("");
     setNotice("");
-    setResult(undefined);
+    setTestState({ kind: "idle" });
     try {
       await readResponse(await fetch(endpoint + "/credential", {
         method: "POST", cache: "no-store",
@@ -251,7 +353,7 @@ export default function EmbeddingPage() {
     setBusy(true);
     setError("");
     setNotice("");
-    setResult(undefined);
+    setTestState({ kind: "idle" });
     try {
       await readResponse(await fetch(endpoint + "/credential", {
         method: "POST", cache: "no-store",
@@ -327,10 +429,94 @@ export default function EmbeddingPage() {
           <label className={styles.checkbox}><input type="checkbox" checked={draft.enabled} onChange={event => change("enabled",event.target.checked)} /> ให้ระบบเลือกใช้โปรไฟล์นี้เมื่อเปิดการค้นหาด้วยเวกเตอร์</label>
           <div className={styles.actions}>
             <button type="submit" disabled={!dirty || (router && !settings.approved_base_url)}>บันทึกโปรไฟล์</button>
-            <button type="button" disabled={!settings.profile || dirty} onClick={() => void run("test")}>ทดสอบโปรไฟล์ที่บันทึกแล้ว</button>
           </div>
         </fieldset>
       </form>
+      <section className={styles.card} aria-live="polite">
+        <h2>ทดสอบการเชื่อมต่อเบื้องต้น (Embedding Test)</h2>
+        <p>ส่งคำขอทดสอบด้วยข้อความจำลอง (ไม่ใช้ข้อมูล Wiki จริง) เพื่อตรวจการเชื่อมต่อ, สิทธิ์ API Key / CF Access และจำนวนมิติของเวกเตอร์</p>
+        <pre className={styles.preview}>{router
+          ? `POST ${(draft.base_url || settings.approved_base_url || "https://.../v1").replace(/\/+$/, "")}/embeddings\nAuthorization: Bearer ${settings.credential_configured ? "•••• (ตั้งค่าแล้ว)" : "(ยังไม่ได้ตั้งค่า)"}\nCF-Access-Client-Id / Secret: ${settings.cf_access_configured ? "ตั้งค่าแล้ว" : "ยังไม่ได้ตั้งค่า"}\nBody: ${JSON.stringify({ model: draft.model_id || "<model_id>", input: ["SARN synthetic connection test", "SARN synthetic connection test"], dimensions: Number.isFinite(draft.expected_dimensions) ? draft.expected_dimensions : 1024, encoding_format: "float" })}`
+          : `Workers AI: env.AI.run(${JSON.stringify(draft.model_id || "@cf/baai/bge-m3")}, { text: ["SARN synthetic connection test", "SARN synthetic connection test"] })\nExpected dimensions: ${Number.isFinite(draft.expected_dimensions) ? draft.expected_dimensions : 1024}`}</pre>
+        <div className={styles.actions}>
+          <button
+            type="button"
+            className={styles.primaryBtn}
+            disabled={!settings.profile || dirty || busy}
+            onClick={() => void run("test")}
+          >
+            {testState.kind === "running" && <span className={styles.spinner} aria-hidden="true" />}
+            {testState.kind === "running"
+              ? `กำลังทดสอบ… (${(testState.elapsedMs / 1000).toFixed(1)}s)`
+              : "ทดสอบการเชื่อมต่อ (Test Embedding)"}
+          </button>
+        </div>
+        {(!settings.profile || dirty) && (
+          <p className={styles.hint}>
+            {!settings.profile ? "กรุณากด 'บันทึกโปรไฟล์' ด้านบนก่อนเริ่มทดสอบ" : "มีการแก้ไขโปรไฟล์ที่ยังไม่บันทึก กรุณากด 'บันทึกโปรไฟล์' ก่อนทดสอบ"}
+          </p>
+        )}
+        {testState.kind === "running" && (
+          <div className={`${styles.resultBox} ${styles.resultWait}`} role="status">
+            <span className={styles.spinner} aria-hidden="true" />
+            <span>กำลังส่งคำขอทดสอบไปยัง {router ? "9Router" : "Workers AI"} และรอผลลัพธ์… ({(testState.elapsedMs / 1000).toFixed(1)} วินาที)</span>
+          </div>
+        )}
+        {testState.kind === "success" && (
+          <div className={`${styles.resultBox} ${styles.resultOk}`} role="status">
+            <div className={styles.resultHead}>
+              <span>ทดสอบการเชื่อมต่อสำเร็จ</span>
+              <span className={styles.badge}>HTTP 200 · {testState.data.latency_ms} ms</span>
+            </div>
+            <dl className={styles.metrics}>
+              <div><dt>โมเดล</dt><dd>{testState.data.model}</dd></div>
+              <div><dt>มิติเวกเตอร์</dt><dd>{testState.data.dimensions} มิติ</dd></div>
+              <div><dt>ความสม่ำเสมอ (Cosine)</dt><dd>{testState.data.consistency_cosine}</dd></div>
+              {testState.data.generation && <div><dt>Generation</dt><dd>{testState.data.generation}</dd></div>}
+              {Array.isArray(testState.data.discovered_models) && (
+                <div><dt>โมเดลที่ค้นพบ</dt><dd>{testState.data.discovered_models.length} โมเดล</dd></div>
+              )}
+            </dl>
+          </div>
+        )}
+        {testState.kind === "error" && (
+          <div className={`${styles.resultBox} ${styles.resultErr}`} role="alert">
+            <div className={styles.resultHead}>
+              <span>ทดสอบการเชื่อมต่อไม่สำเร็จ</span>
+              <span className={styles.badge}>
+                {testState.httpStatus ? `HTTP ${testState.httpStatus} · ` : ""}{testState.code} · {(testState.elapsedMs / 1000).toFixed(1)}s
+              </span>
+            </div>
+            <p>{testState.message}</p>
+          </div>
+        )}
+        {logs.length > 0 && (
+          <div className={styles.logBox}>
+            <div className={styles.logHead}>
+              <span>Log การทำงานแบบ Real-time ({logs.length} รายการ)</span>
+              <button type="button" className={styles.logClear} disabled={busy} onClick={() => setLogs([])}>ล้าง Log</button>
+            </div>
+            <ol ref={logEndRef} className={styles.logList} aria-label="Log การทดสอบ Embedding">
+              {logs.map(entry => {
+                const levelClass = entry.level === "ok"
+                  ? styles.logOk
+                  : entry.level === "warn"
+                    ? styles.logWarn
+                    : entry.level === "error"
+                      ? styles.logErr
+                      : styles.logInfo;
+                return (
+                  <li key={entry.id} className={`${styles.logRow} ${levelClass}`}>
+                    <span className={styles.logTime}>{entry.time}</span>
+                    <span className={styles.logTag}>{entry.source}</span>
+                    <span>{entry.text}</span>
+                  </li>
+                );
+              })}
+            </ol>
+          </div>
+        )}
+      </section>
       {router && <form className={styles.card} onSubmit={saveCredential} autoComplete="off">
         <h2>{settings.credential_configured ? "เปลี่ยน API key ของ 9Router" : "ตั้ง API key ของ 9Router"}</h2>
         <p>ระบบเข้ารหัสคีย์ก่อนบันทึก โดยใช้คีย์หลักที่เก็บใน Cloudflare Worker Secrets</p>
@@ -357,10 +543,6 @@ export default function EmbeddingPage() {
         <label>รหัส 2FA<input autoComplete="one-time-code" inputMode="numeric" value={code} onChange={event => setCode(event.target.value)} required pattern="[0-9]{6}" maxLength={6} /></label>
         <button disabled={busy}>ยืนยัน 2FA</button>
       </form>}
-      {result && <section className={styles.card} aria-live="polite">
-        <h2>ทดสอบการเชื่อมต่อสำเร็จ</h2>
-        <p>{result.model} · {result.dimensions} มิติ · {result.latency_ms} ms · Cosine {result.consistency_cosine}</p>
-      </section>}
     </>}
   </main>;
 }

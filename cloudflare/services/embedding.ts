@@ -136,7 +136,7 @@ export class NineRouterEmbeddingProvider implements EmbeddingProvider {
     this.model = options.model;
     this.dimensions = options.dimensions;
     this.generation = buildGenerationId("9router", options.model, options.dimensions, options.upstreamIdentity);
-    this.fetchImpl = options.fetchImpl ?? fetch;
+    this.fetchImpl = options.fetchImpl ?? ((input, init) => fetch(input, init));
   }
 
   readonly model: string;
@@ -162,9 +162,10 @@ export class NineRouterEmbeddingProvider implements EmbeddingProvider {
       const res = await this.fetchImpl(`${this.baseUrl}/models/embedding`, {
         method: "GET",
         headers: this.headers(),
-        redirect: "error",
+        redirect: "manual",
         signal: controller.signal,
       });
+      if (res.status >= 300 && res.status < 400) throw new Error("provider_redirect_blocked");
       if (!res.ok) throw new Error(`provider_http_${res.status}`);
       const json = (await res.json()) as { data?: Array<{ id?: unknown; dimensions?: unknown; owned_by?: unknown }> };
       if (!Array.isArray(json?.data)) throw new Error("invalid_model_list");
@@ -190,7 +191,7 @@ export class NineRouterEmbeddingProvider implements EmbeddingProvider {
       const res = await this.fetchImpl(`${this.baseUrl}/embeddings`, {
         method: "POST",
         headers: this.headers(),
-        redirect: "error",
+        redirect: "manual",
         signal: controller.signal,
         body: JSON.stringify({
           model: this.model,
@@ -199,6 +200,7 @@ export class NineRouterEmbeddingProvider implements EmbeddingProvider {
           encoding_format: "float",
         }),
       });
+      if (res.status >= 300 && res.status < 400) throw new Error("provider_redirect_blocked");
       if (!res.ok) throw new Error(`provider_http_${res.status}`);
       const json = (await res.json()) as {
         data?: Array<{ index?: unknown; embedding?: unknown }>;

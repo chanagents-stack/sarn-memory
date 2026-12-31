@@ -14,7 +14,7 @@ const {
 } = require("../.wrangler/rate-test/services/embedding.js");
 const { hybridSearch, findRelatedDocuments } = require("../.wrangler/rate-test/services/retrieval.js");
 const { reconcileCatalog } = require("../.wrangler/rate-test/worker.js");
-const { nineRouterKey } = require("../.wrangler/rate-test/security/embedding-credential.js");
+const { nineRouterKey, nineRouterCfAccess } = require("../.wrangler/rate-test/security/embedding-credential.js");
 const { signToken } = require("../.wrangler/rate-test/security/crypto-totp.js");
 
 async function execSchema(db, sqlPath) {
@@ -39,7 +39,7 @@ test("M3: 9Router adapter validates SSRF URLs, ordering, dimensions, NaN, and sy
 
   // Mock 9Router returning out-of-order data[].index and verifying CF Access headers + dimensions
   const mockFetch = async (url, init) => {
-    assert.equal(init.redirect, "error");
+    assert.equal(init.redirect, "manual");
     const hdrs = new Headers(init.headers);
     assert.equal(hdrs.get("authorization"), "Bearer fixture-key");
     assert.equal(hdrs.get("CF-Access-Client-Id"), "cf-client-id-test");
@@ -78,6 +78,15 @@ test("M3: 9Router adapter validates SSRF URLs, ordering, dimensions, NaN, and sy
   assert.equal(testRes.ok, true);
   assert.equal(testRes.dimensions, 4);
   assert.equal(testRes.consistency_cosine, 1);
+
+  // Reject 3xx redirects deterministically (e.g. Cloudflare Access login redirect)
+  const redirectProvider = new NineRouterEmbeddingProvider({
+    baseUrl: "https://router.example/v1",
+    model: "bge-m3",
+    dimensions: 4,
+    fetchImpl: async () => new Response(null, { status: 302, headers: { location: "https://team.cloudflareaccess.com/login" } }),
+  });
+  await assert.rejects(() => redirectProvider.embed(["hello"], "query"), /provider_redirect_blocked/);
 
   // Reject NaN values
   const nanProvider = new NineRouterEmbeddingProvider({
@@ -270,7 +279,7 @@ test("M4 & M5: Hybrid RRF search, generation isolation, wiki_related, scoped rei
   assert.equal(firstSecret.status,200);
   assert.deepEqual(await firstSecret.json(),{ok:true});
   const firstRow=await searchDb.prepare("SELECT sealed FROM embedding_credentials WHERE provider='9router'").first();
-  assert.match(firstRow.sealed,/^v1\./);
+  assert.match(firstRow.sealed,/^v[12]\./);
   assert.doesNotMatch(firstRow.sealed,/fixture-9router/);
   const binding={NINEROUTER_CREDENTIAL_MASTER:master,SEARCH_DB:searchDb};
   assert.equal(await nineRouterKey(binding, profile.base_url),credential.api_key);
@@ -279,6 +288,18 @@ test("M4 & M5: Hybrid RRF search, generation isolation, wiki_related, scoped rei
   assert.equal(rotated.status,200);
   const rotatedRow=await searchDb.prepare("SELECT sealed FROM embedding_credentials WHERE provider='9router'").first();
   assert.notEqual(rotatedRow.sealed,firstRow.sealed);
+  assert.equal(await nineRouterKey(binding, profile.base_url),"fixture-9router-rotated");
+  // Save & clear Cloudflare Access Service Token under CHECK(provider='9router') without losing API key
+  const saveCf = await post({cf_access_client_id:"cf-id-123.access",cf_access_client_secret:"cf-sec-456"},{route:"credential"});
+  assert.equal(saveCf.status,200);
+  assert.deepEqual(await nineRouterCfAccess(binding, profile.base_url),{clientId:"cf-id-123.access",clientSecret:"cf-sec-456"});
+  assert.equal(await nineRouterKey(binding, profile.base_url),"fixture-9router-rotated");
+  const afterCf = await (await mf.dispatchFetch("https://local.test/api/admin/embedding/profile",{headers:cookie})).json();
+  assert.equal(afterCf.cf_access_configured,true);
+  assert.doesNotMatch(JSON.stringify(afterCf),/cf-id-123|cf-sec-456/);
+  const clearCf = await post({clear_cf_access:true},{route:"credential"});
+  assert.equal(clearCf.status,200);
+  assert.equal(await nineRouterCfAccess(binding, profile.base_url),undefined);
   assert.equal(await nineRouterKey(binding, profile.base_url),"fixture-9router-rotated");
   const saveProf = await post({...profile,base_url:profile.base_url+"/embeddings"});
   assert.equal(saveProf.status, 200);
