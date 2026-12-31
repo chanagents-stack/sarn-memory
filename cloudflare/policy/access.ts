@@ -214,6 +214,31 @@ export async function acquireDocLock(
   }
 }
 
+/**
+ * Verifies AND renews an active mutation lease owned by `ownerId` (F2 fencing).
+ * Returns false if the lease expired or was acquired by another writer.
+ */
+export async function verifyDocLock(
+  env: Env,
+  relativePath: string,
+  ownerId: string | null,
+  renewMs = 15_000,
+): Promise<boolean> {
+  if (!env.SEARCH_DB) return ownerId === "no-search-db";
+  if (!ownerId || ownerId === "no-search-db") return false;
+  const now = Date.now();
+  try {
+    const res = await env.SEARCH_DB.prepare(
+      "UPDATE doc_locks SET lease_until = ? WHERE path = ? AND owner_id = ? AND lease_until > ?",
+    )
+      .bind(now + renewMs, relativePath, ownerId, now)
+      .run();
+    return Boolean(res.meta.changes);
+  } catch {
+    return false;
+  }
+}
+
 export async function releaseDocLock(env: Env, relativePath: string, ownerId: string | null): Promise<void> {
   if (!env.SEARCH_DB || !ownerId || ownerId === "no-search-db") return;
   try {

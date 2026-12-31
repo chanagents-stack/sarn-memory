@@ -16,6 +16,8 @@ CREATE TABLE IF NOT EXISTS documents (
   revision INTEGER NOT NULL DEFAULT 1,
   indexed_revision INTEGER NOT NULL DEFAULT 0,
   index_state TEXT NOT NULL DEFAULT 'pending' CHECK(index_state IN ('pending','ready','partial','failed','stale')),
+  vector_state TEXT NOT NULL DEFAULT 'none' CHECK(vector_state IN ('none','pending','accepted','ready','failed')),
+  vector_generation TEXT,
   last_error TEXT,
   created_at INTEGER NOT NULL,
   created_by_actor_id TEXT,

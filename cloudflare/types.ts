@@ -98,6 +98,8 @@ export interface Env extends RateConfig {
   RBAC_V2?: string;
   /** Opt-in flag to allow explicit edit-scope OAuth consent for authorized Dot L2 agents (default false: read-only). */
   OAUTH_ALLOW_EDIT?: string;
+  /** Opt-in flag to allow explicit curator-scope (L3 structure.manage) OAuth consent for Dot (default false). */
+  OAUTH_ALLOW_STRUCTURE?: string;
   /** Optional 9Router server-side embedding config (never exposed to agents). */
   NINEROUTER_BASE_URL?: string;
   NINEROUTER_EMBEDDING_KEY?: string;

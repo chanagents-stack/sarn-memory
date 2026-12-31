@@ -1,0 +1,411 @@
+"use strict";
+const { test } = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const { createHash, randomBytes } = require("node:crypto");
+const { Miniflare, convertV4MiniflareOptions } =
+  require("node:module").createRequire(require.resolve("wrangler"))("miniflare");
+const { indexDocumentFromR2, reconcileCatalog } = require("../.wrangler/rate-test/services/indexer.js");
+const { hybridSearch } = require("../.wrangler/rate-test/services/retrieval.js");
+const { moveDocument } = require("../.wrangler/rate-test/services/structure.js");
+const { acquireDocLock } = require("../.wrangler/rate-test/policy/access.js");
+
+const base = "https://sarn-memory.chan-agents.workers.dev";
+const resource = base + "/oauth/mcp";
+const redirectUri = "https://chatgpt.com/connector_platform_oauth_redirect";
+const hash = (s) => createHash("sha256").update(s).digest("base64url");
+const random = (n) => randomBytes(n).toString("base64url");
+
+async function execSchema(db, sqlPath) {
+  const raw = fs.readFileSync(sqlPath, "utf8");
+  const cleaned = raw
+    .split(/\r?\n/)
+    .filter((line) => !line.trim().startsWith("--"))
+    .join(" ")
+    .replace(/\s+/g, " ")
+    .replaceAll("; ", ";\n")
+    .trim();
+  await db.exec(cleaned);
+}
+
+test("F1: Full Dot OAuth browser consent flow with OAUTH_ALLOW_EDIT=true (read/write, denied add-ons, refresh & revoke)", async (t) => {
+  const mf = new Miniflare(
+    convertV4MiniflareOptions({
+      modules: true,
+      scriptPath: ".wrangler/oauth-dist/oauth.js",
+      compatibilityDate: "2025-05-01",
+      kvNamespaces: ["OAUTH_KV"],
+      d1Databases: ["KEY_DB", "SEARCH_DB"],
+      r2Buckets: ["WIKI_BUCKET"],
+      bindings: {
+        RATE_MODE: "off",
+        SEARCH_CATALOG: "true",
+        AUTO_INDEX: "true",
+        OAUTH_ALLOW_EDIT: "true",
+        OAUTH_ALLOW_STRUCTURE: "true",
+        STRUCTURE_TOOLS: "true",
+        HISTORY_TOOLS: "true",
+      },
+    }),
+  );
+  t.after(() => mf.dispose());
+
+  const keyDb = await mf.getD1Database("KEY_DB");
+  const searchDb = await mf.getD1Database("SEARCH_DB");
+  await execSchema(keyDb, "cloudflare/agent-keys.sql");
+  await execSchema(searchDb, "cloudflare/search-catalog.sql");
+
+  // Issue managed Dot edit key that ALSO has unconsented add-ons (index.manage, history.read)
+  const dotId = random(12);
+  const dotKey = "sarn_v1_" + dotId + "." + random(32);
+  await keyDb
+    .prepare(
+      "INSERT INTO agent_keys(id,digest,agent,scope,role_preset,capabilities_json,created_at,created_by,expires_at) VALUES(?,?,?,'edit','L2',?,?,?,?)",
+    )
+    .bind(dotId, hash(dotKey), "Dot_moc", JSON.stringify(["index.manage", "history.read"]), 1, "owner", Date.now() + 600000)
+    .run();
+
+  const send = (path, opt = {}) => mf.dispatchFetch(base + path, { redirect: "manual", ...opt });
+  const post = (path, data, headers = {}) =>
+    send(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...headers },
+      body: JSON.stringify(data),
+    });
+
+  // 1. Dynamic client registration
+  const regRes = await post("/oauth/register", {
+    redirect_uris: [redirectUri],
+    token_endpoint_auth_method: "none",
+    grant_types: ["authorization_code", "refresh_token"],
+    response_types: ["code"],
+    client_name: "ChatGPT Dot",
+  });
+  assert.equal(regRes.status, 201);
+  const { client_id } = await regRes.json();
+
+  // 2. GET /oauth/authorize -> verify browser consent HTML renders <select name="permission"> with edit & curator options!
+  const codeVerifier = random(32);
+  const authPath =
+    "/oauth/authorize?" +
+    new URLSearchParams({
+      client_id,
+      redirect_uri: redirectUri,
+      resource,
+      state: random(16),
+      scope: "sarn.agent offline_access",
+      response_type: "code",
+      code_challenge_method: "S256",
+      code_challenge: hash(codeVerifier),
+    });
+  const formRes = await send(authPath);
+  assert.equal(formRes.status, 200);
+  const html = await formRes.text();
+  assert.match(html, /<select name="permission"/);
+  assert.match(html, /value="edit"/);
+  assert.match(html, /value="curator"/);
+  const nonce = /name="nonce" value="([^"]+)"/.exec(html)[1];
+  const cookie = formRes.headers.get("set-cookie").split(";")[0];
+
+  // 3. Reject L2 key attempting to consent as L3 curator (privilege escalation guard!)
+  const escalateRes = await send(authPath, {
+    method: "POST",
+    headers: {
+      Origin: base,
+      Cookie: cookie,
+      "Content-Type": "application/x-www-form-urlencoded",
+    },
+    body: new URLSearchParams({ nonce, key: dotKey, permission: "curator", decision: "allow" }).toString(),
+  });
+  assert.equal(escalateRes.status, 403);
+
+  // 4. Approve Dot with permission=edit
+  const approveRes = await send(authPath, {
+    method: "POST",
+    headers: {
+      Origin: base,
+      Cookie: cookie,
+      "Content-Type": "application/x-www-form-urlencoded",
+    },
+    body: new URLSearchParams({ nonce, key: dotKey, permission: "edit", decision: "allow" }).toString(),
+  });
+  assert.equal(approveRes.status, 303);
+  const code = new URL(approveRes.headers.get("location")).searchParams.get("code");
+  assert.ok(code);
+
+  // 5. Exchange code for OAuth access + refresh tokens
+  const tokenRes = await send("/oauth/token", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      grant_type: "authorization_code",
+      code,
+      client_id,
+      redirect_uri: redirectUri,
+      code_verifier: codeVerifier,
+      resource,
+    }).toString(),
+  });
+  assert.equal(tokenRes.status, 200);
+  const { access_token, refresh_token } = await tokenRes.json();
+  assert.ok(access_token && refresh_token);
+
+  const mcpCall = async (method, params = {}, token = access_token) => {
+    const r = await post(
+      "/oauth/mcp",
+      { jsonrpc: "2.0", id: 1, method, params },
+      { Accept: "application/json, text/event-stream", Authorization: "Bearer " + token },
+    );
+    const ct = r.headers.get("content-type") || "";
+    const body = ct.startsWith("text/event-stream")
+      ? JSON.parse((await r.text()).split("\n").find((l) => l.startsWith("data:")).slice(5).trim())
+      : ct.includes("application/json")
+        ? await r.json()
+        : await r.text();
+    return { status: r.status, body };
+  };
+
+  // 6. tools/list shows wiki_write + discovery tools, and DENIES unconsented add-ons (wiki_reindex, wiki_history)!
+  const listRes = await mcpCall("tools/list");
+  assert.equal(listRes.status, 200);
+  const names = listRes.body.result.tools.map((tool) => tool.name);
+  assert.ok(names.includes("wiki_write"));
+  assert.ok(names.includes("wiki_list") && names.includes("wiki_search"));
+  assert.ok(!names.includes("wiki_reindex"), "Unconsented index.manage add-on must NOT leak over OAuth");
+  assert.ok(!names.includes("wiki_history"), "Unconsented history.read add-on must NOT leak over OAuth");
+  assert.ok(!names.includes("wiki_move"), "Unconsented structure.manage must NOT leak over OAuth edit grant");
+
+  // 7. Create synthetic Markdown note via wiki_write + readback via wiki_read
+  const writeRes = await mcpCall("tools/call", {
+    name: "wiki_write",
+    arguments: {
+      path: "notes/dot-oauth-test.md",
+      content: "# Dot OAuth Edit\n\nVerified synthetic write via OAuth.",
+      if_none_match: "*",
+    },
+  });
+  assert.equal(writeRes.status, 200);
+  const writePayload = JSON.parse(writeRes.body.result.content[0].text);
+  assert.equal(writePayload.ok, true);
+  assert.equal(writePayload.updated_by, "Dot_moc");
+
+  const readRes = await mcpCall("tools/call", {
+    name: "wiki_read",
+    arguments: { path: "notes/dot-oauth-test.md" },
+  });
+  const readPayload = JSON.parse(readRes.body.result.content[0].text);
+  assert.match(readPayload.content, /Verified synthetic write via OAuth/);
+
+  // 8. Revoke underlying key -> OAuth token immediately returns 401
+  await keyDb.prepare("UPDATE agent_keys SET revoked_at = ? WHERE id = ?").bind(Date.now(), dotId).run();
+  const afterRevoke = await mcpCall("tools/list");
+  assert.equal(afterRevoke.status, 401);
+});
+
+test("F2 (P0): Expired mutation lease cannot delete a newer concurrent write during move", async (t) => {
+  const mf = new Miniflare(
+    convertV4MiniflareOptions({
+      modules: true,
+      scriptPath: ".wrangler/oauth-dist/oauth.js",
+      compatibilityDate: "2025-05-01",
+      r2Buckets: ["WIKI_BUCKET"],
+      d1Databases: ["SEARCH_DB"],
+    }),
+  );
+  t.after(() => mf.dispose());
+
+  const realBucket = await mf.getR2Bucket("WIKI_BUCKET");
+  const searchDb = await mf.getD1Database("SEARCH_DB");
+  await execSchema(searchDb, "cloudflare/search-catalog.sql");
+
+  await realBucket.put("wiki/notes/race-src.md", "# Original fixture");
+  const baseEnv = { WIKI_BUCKET: realBucket, SEARCH_DB: searchDb, WIKI_PREFIX: "wiki/" };
+  await indexDocumentFromR2(baseEnv, "notes/race-src.md");
+
+  const origObj = await realBucket.get("wiki/notes/race-src.md");
+  const actor = { actor: "curator", role: "agent", scope: "edit", label: "Curator" };
+  const preview = await moveDocument(baseEnv, actor, {
+    path: "notes/race-src.md",
+    destination: "archive/race-src.md",
+    if_match: origObj.etag,
+    dry_run: true,
+  });
+  assert.equal(preview.ok, true);
+
+  // Inject deterministic pause right after destination copy: expire move A's lock,
+  // let writer B acquire the lock and conditionally save newer bytes to source!
+  let injected = false;
+  const wrappedBucket = {
+    get: (...args) => realBucket.get(...args),
+    head: (...args) => realBucket.head(...args),
+    delete: (...args) => realBucket.delete(...args),
+    list: (...args) => realBucket.list(...args),
+    async put(key, val, opts) {
+      const res = await realBucket.put(key, val, opts);
+      if (key === "wiki/archive/race-src.md" && !injected) {
+        injected = true;
+        // Simulate 16 seconds elapsed -> lock expired -> writer B acquires lock and writes newer bytes
+        await searchDb.prepare("UPDATE doc_locks SET lease_until = 1 WHERE path = 'notes/race-src.md'").run();
+        const writerLock = await acquireDocLock(baseEnv, "notes/race-src.md");
+        assert.ok(writerLock, "Writer B should acquire expired lease");
+        const savedB = await realBucket.put("wiki/notes/race-src.md", "# Newer concurrent write", {
+          onlyIf: { etagMatches: origObj.etag },
+        });
+        assert.ok(savedB, "Writer B conditional save must succeed");
+      }
+      return res;
+    },
+  };
+
+  const moveResult = await moveDocument({ ...baseEnv, WIKI_BUCKET: wrappedBucket }, actor, {
+    path: "notes/race-src.md",
+    destination: "archive/race-src.md",
+    if_match: origObj.etag,
+    dry_run: false,
+    approved_plan_id: preview.data.plan_id,
+  });
+
+  // Move A MUST fail with 409 (NOT ok: true) and MUST NOT delete Writer B's newer bytes!
+  assert.equal(moveResult.ok, false);
+  assert.equal(moveResult.status, 409);
+  assert.equal(moveResult.error, "lease_expired_or_concurrent_write");
+
+  const survivingSrc = await realBucket.get("wiki/notes/race-src.md");
+  assert.ok(survivingSrc, "Source with newer writer bytes MUST still exist");
+  assert.equal(await survivingSrc.text(), "# Newer concurrent write");
+});
+
+test("F3: Provider unavailable -> restored repairs unchanged note; async Vectorize mutationId reports vector_state=accepted", async (t) => {
+  const mf = new Miniflare(
+    convertV4MiniflareOptions({
+      modules: true,
+      scriptPath: ".wrangler/oauth-dist/oauth.js",
+      compatibilityDate: "2025-05-01",
+      r2Buckets: ["WIKI_BUCKET"],
+      d1Databases: ["SEARCH_DB"],
+    }),
+  );
+  t.after(() => mf.dispose());
+
+  const bucket = await mf.getR2Bucket("WIKI_BUCKET");
+  const searchDb = await mf.getD1Database("SEARCH_DB");
+  await execSchema(searchDb, "cloudflare/search-catalog.sql");
+
+  const vectorStore = new Map();
+  let returnAsyncReceipt = false;
+  const fakeVectorize = {
+    async upsert(records) {
+      for (const r of records) vectorStore.set(r.id, r);
+      return returnAsyncReceipt ? { mutationId: "mut-async-001" } : { count: records.length };
+    },
+    async deleteByIds(ids) {
+      for (const id of ids) vectorStore.delete(id);
+    },
+    async query(vec, opts) {
+      const matches = [];
+      for (const r of vectorStore.values()) {
+        if (opts?.filter?.generation && r.metadata?.generation !== opts.filter.generation) continue;
+        matches.push({ id: r.id, score: 0.99, metadata: r.metadata });
+      }
+      return { matches };
+    },
+  };
+
+  await bucket.put("wiki/notes/recovery-test.md", "# Recovery Test\n\nSemantic vector repair fixture.");
+
+  // 1. SEARCH_VECTOR=true but NO embedding provider configured yet -> MUST report partial + vector_state=pending!
+  const envNoProvider = {
+    WIKI_BUCKET: bucket,
+    SEARCH_DB: searchDb,
+    WIKI_PREFIX: "wiki/",
+    SEARCH_CATALOG: "true",
+    SEARCH_VECTOR: "true",
+    WIKI_VECTORIZE: fakeVectorize,
+  };
+  const firstIdx = await indexDocumentFromR2(envNoProvider, "notes/recovery-test.md");
+  assert.equal(firstIdx.status, "partial");
+  assert.equal(firstIdx.vector_state, "pending");
+  assert.equal(firstIdx.vectors_upserted, 0);
+
+  // 2. Enable provider WITHOUT editing the note -> reconcileCatalog MUST automatically repair & embed!
+  await searchDb
+    .prepare(
+      "INSERT INTO embedding_profiles(profile_id,provider,model_id,expected_dimensions,enabled,updated_by,updated_at) VALUES('default','workers_ai','@cf/baai/bge-m3',4,1,'owner',1)",
+    )
+    .run();
+  const envWithProvider = {
+    ...envNoProvider,
+    AI: { async run(_m, input) { return { data: input.text.map(() => [0.5, 0.5, 0.5, 0.5]) }; } },
+  };
+  const rec = await reconcileCatalog(envWithProvider, { resetCursor: true });
+  assert.equal(rec.indexed, 1, "Reconcile must repair unchanged note missing active-generation vectors");
+  assert.ok(vectorStore.size > 0);
+
+  const semRes = await hybridSearch(
+    envWithProvider,
+    { actor: "dot", role: "agent", scope: "read" },
+    { query: "vector repair", mode: "semantic", limit: 5 },
+  );
+  assert.equal(semRes.ok, true);
+  assert.equal(semRes.data.mode_used, "semantic");
+  assert.equal(semRes.data.hits[0].path, "notes/recovery-test.md");
+
+  // 3. Async Vectorize upsert returning { mutationId } -> reports vector_state="accepted" (not falsely ready!)
+  returnAsyncReceipt = true;
+  await bucket.put("wiki/notes/async-vis.md", "# Async Visibility\n\nDelayed publication.");
+  const asyncIdx = await indexDocumentFromR2(envWithProvider, "notes/async-vis.md");
+  assert.equal(asyncIdx.vector_state, "accepted");
+  assert.equal(asyncIdx.mutation_id, "mut-async-001");
+});
+
+test("F5: Backlink added after approved move preview is rejected with 409 plan_manifest_drift", async (t) => {
+  const mf = new Miniflare(
+    convertV4MiniflareOptions({
+      modules: true,
+      scriptPath: ".wrangler/oauth-dist/oauth.js",
+      compatibilityDate: "2025-05-01",
+      r2Buckets: ["WIKI_BUCKET"],
+      d1Databases: ["SEARCH_DB"],
+    }),
+  );
+  t.after(() => mf.dispose());
+
+  const bucket = await mf.getR2Bucket("WIKI_BUCKET");
+  const searchDb = await mf.getD1Database("SEARCH_DB");
+  await execSchema(searchDb, "cloudflare/search-catalog.sql");
+
+  const env = { WIKI_BUCKET: bucket, SEARCH_DB: searchDb, WIKI_PREFIX: "wiki/" };
+  await bucket.put("wiki/notes/target.md", "# Target Note");
+  await indexDocumentFromR2(env, "notes/target.md");
+  const srcObj = await bucket.get("wiki/notes/target.md");
+
+  const actor = { actor: "curator", role: "agent", scope: "edit", label: "Curator" };
+  const preview = await moveDocument(env, actor, {
+    path: "notes/target.md",
+    destination: "concepts/target.md",
+    if_match: srcObj.etag,
+    dry_run: true,
+  });
+  assert.equal(preview.ok, true);
+  assert.deepEqual(preview.data.affected_backlinks, []);
+
+  // New note linking to notes/target.md is created & indexed AFTER preview!
+  await bucket.put("wiki/notes/added-after-preview.md", "# Late Note\n\nLinks to [[notes/target]].");
+  await indexDocumentFromR2(env, "notes/added-after-preview.md");
+
+  // Executing with the stale preview MUST be rejected with 409 plan_manifest_drift!
+  const exec = await moveDocument(env, actor, {
+    path: "notes/target.md",
+    destination: "concepts/target.md",
+    if_match: srcObj.etag,
+    dry_run: false,
+    approved_plan_id: preview.data.plan_id,
+  });
+  assert.equal(exec.ok, false);
+  assert.equal(exec.status, 409);
+  assert.equal(exec.error, "plan_manifest_drift");
+
+  // Verify the unapproved late note was NOT rewritten!
+  const lateText = await (await bucket.get("wiki/notes/added-after-preview.md")).text();
+  assert.match(lateText, /\[\[notes\/target\]\]/);
+});

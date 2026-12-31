@@ -194,6 +194,9 @@ export async function indexDocumentFromR2(
   fetchImpl?: typeof fetch,
 ): Promise<{
   status: "ready" | "partial" | "deleted" | "skipped_stale" | "skipped_protected";
+  vector_state: "none" | "pending" | "accepted" | "ready" | "failed";
+  vector_generation: string | null;
+  mutation_id?: string | null;
   doc_id?: string;
   chunks: number;
   vectors_upserted: number;
@@ -202,7 +205,7 @@ export async function indexDocumentFromR2(
     throw new Error("storage_unavailable");
   }
   if (!isIndexableWikiPath(relativePath)) {
-    return { status: "skipped_protected", chunks: 0, vectors_upserted: 0 };
+    return { status: "skipped_protected", vector_state: "none", vector_generation: null, chunks: 0, vectors_upserted: 0 };
   }
 
   const prefix = normalizePrefix(env);
@@ -224,7 +227,7 @@ export async function indexDocumentFromR2(
 
   // Guard against out-of-order / stale events overwriting a newer revision.
   if (expectedRevision !== undefined && currentDoc && currentDoc.revision > expectedRevision) {
-    return { status: "skipped_stale", doc_id: docId, chunks: 0, vectors_upserted: 0 };
+    return { status: "skipped_stale", vector_state: "none", vector_generation: null, doc_id: docId, chunks: 0, vectors_upserted: 0 };
   }
 
   const obj = await env.WIKI_BUCKET.get(`${prefix}${relativePath}`);
@@ -232,12 +235,12 @@ export async function indexDocumentFromR2(
     await purgeDocumentIndex(env, docId);
     if (currentDoc) {
       await env.SEARCH_DB.prepare(
-        "UPDATE documents SET state = 'deleted', index_state = 'ready', updated_at = ? WHERE doc_id = ?",
+        "UPDATE documents SET state = 'deleted', index_state = 'ready', vector_state = 'none', vector_generation = NULL, updated_at = ? WHERE doc_id = ?",
       )
         .bind(now, docId)
         .run();
     }
-    return { status: "deleted", doc_id: docId, chunks: 0, vectors_upserted: 0 };
+    return { status: "deleted", vector_state: "none", vector_generation: null, doc_id: docId, chunks: 0, vectors_upserted: 0 };
   }
 
   const content = await obj.text();
@@ -285,12 +288,22 @@ export async function indexDocumentFromR2(
     insertedChunks.push({ chunkId, text: chunk.text, heading: chunk.heading, ordinal: chunk.ordinal });
   }
 
-  // R05: End-to-end document embedding & Vectorize upsert when SEARCH_VECTOR is enabled.
+  // R05 & F3: End-to-end document embedding & Vectorize upsert with truthful readiness & async visibility.
   let vectorsUpserted = 0;
+  let vectorState: "none" | "pending" | "accepted" | "ready" | "failed" = "none";
+  let vectorGeneration: string | null = null;
+  let mutationId: string | null = null;
+
   if (isFeatureEnabled(env.SEARCH_VECTOR) && env.WIKI_VECTORIZE && insertedChunks.length > 0) {
     const provider = await resolveActiveEmbeddingProvider(env, fetchImpl);
-    if (provider) {
+    if (!provider) {
+      // F3: Never claim ready when semantic indexing is enabled but provider is unavailable!
+      indexState = "partial";
+      vectorState = "pending";
+      lastError = "embedding_provider_unavailable";
+    } else {
       try {
+        let sawAsyncMutation = false;
         for (let i = 0; i < insertedChunks.length; i += EMBED_BATCH_SIZE) {
           const batch = insertedChunks.slice(i, i + EMBED_BATCH_SIZE);
           const vectors = await provider.embed(
@@ -308,7 +321,16 @@ export async function indexDocumentFromR2(
               visibility: "shared",
             },
           }));
-          await env.WIKI_VECTORIZE.upsert(records);
+          const upsertRes = await env.WIKI_VECTORIZE.upsert(records);
+          if (
+            upsertRes &&
+            typeof upsertRes === "object" &&
+            "mutationId" in upsertRes &&
+            typeof (upsertRes as { mutationId?: unknown }).mutationId === "string"
+          ) {
+            sawAsyncMutation = true;
+            mutationId = (upsertRes as { mutationId: string }).mutationId;
+          }
           for (const b of batch) {
             await env.SEARCH_DB.prepare(
               "UPDATE chunks SET model_generation = ?, vector_id = ? WHERE chunk_id = ?",
@@ -318,6 +340,9 @@ export async function indexDocumentFromR2(
           }
           vectorsUpserted += records.length;
         }
+        vectorGeneration = provider.generation;
+        // F3: Distinguish Cloudflare Vectorize async mutation acceptance from verified visibility.
+        vectorState = sawAsyncMutation ? "accepted" : "ready";
         await env.SEARCH_DB.prepare(
           `INSERT INTO model_generations(generation, provider, model, dimensions, metric, chunker_version, state, created_at, activated_at)
            VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?)
@@ -337,6 +362,7 @@ export async function indexDocumentFromR2(
       } catch {
         // Keyword/FTS index remains usable; report partial status truthfully.
         indexState = "partial";
+        vectorState = "failed";
         lastError = "vector_embed_failed";
       }
     }
@@ -347,7 +373,7 @@ export async function indexDocumentFromR2(
       `UPDATE documents
        SET path = ?, title = ?, category = ?, tags_json = ?, etag = ?, content_hash = ?,
            size_bytes = ?, state = 'active', revision = ?, indexed_revision = ?,
-           index_state = ?, last_error = ?, updated_at = ?
+           index_state = ?, vector_state = ?, vector_generation = ?, last_error = ?, updated_at = ?
        WHERE doc_id = ?`,
     )
       .bind(
@@ -361,6 +387,8 @@ export async function indexDocumentFromR2(
         targetRevision,
         targetRevision,
         indexState,
+        vectorState,
+        vectorGeneration,
         lastError,
         now,
         docId,
@@ -370,10 +398,11 @@ export async function indexDocumentFromR2(
     await env.SEARCH_DB.prepare(
       `INSERT INTO documents(
          doc_id, path, title, category, tags_json, etag, content_hash, size_bytes,
-         modified_at, visibility, state, revision, indexed_revision, index_state, last_error,
+         modified_at, visibility, state, revision, indexed_revision, index_state,
+         vector_state, vector_generation, last_error,
          created_at, created_by_actor_id, created_by_label,
          updated_at, updated_by_actor_id, updated_by_label
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'shared', 'active', 1, 1, ?, ?, ?, 'unknown', 'unknown', ?, 'unknown', 'unknown')`,
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'shared', 'active', 1, 1, ?, ?, ?, ?, ?, 'unknown', 'unknown', ?, 'unknown', 'unknown')`,
     )
       .bind(
         docId,
@@ -386,6 +415,8 @@ export async function indexDocumentFromR2(
         sizeBytes,
         now,
         indexState,
+        vectorState,
+        vectorGeneration,
         lastError,
         now,
         now,
@@ -393,7 +424,15 @@ export async function indexDocumentFromR2(
       .run();
   }
 
-  return { status: indexState, doc_id: docId, chunks: chunks.length, vectors_upserted: vectorsUpserted };
+  return {
+    status: indexState,
+    vector_state: vectorState,
+    vector_generation: vectorGeneration,
+    ...(mutationId ? { mutation_id: mutationId } : {}),
+    doc_id: docId,
+    chunks: chunks.length,
+    vectors_upserted: vectorsUpserted,
+  };
 }
 
 /**
@@ -524,6 +563,9 @@ export async function reconcileCatalog(
   let deleted = 0;
   const seenPaths = new Set<string>();
 
+  const vectorEnabled = isFeatureEnabled(env.SEARCH_VECTOR) && Boolean(env.WIKI_VECTORIZE);
+  const activeProvider = vectorEnabled ? await resolveActiveEmbeddingProvider(env) : null;
+
   for (const obj of listed.objects) {
     if (!obj.key.startsWith(wikiPrefix)) continue;
     const relativePath = obj.key.slice(wikiPrefix.length);
@@ -535,15 +577,33 @@ export async function reconcileCatalog(
     seenPaths.add(relativePath);
 
     const existing = await env.SEARCH_DB.prepare(
-      "SELECT doc_id, etag, index_state, state FROM documents WHERE path = ? AND state = 'active' LIMIT 1",
+      "SELECT doc_id, etag, index_state, vector_state, vector_generation, state FROM documents WHERE path = ? AND state = 'active' LIMIT 1",
     )
       .bind(relativePath)
-      .first<{ doc_id: string; etag: string | null; index_state: string; state: string }>();
+      .first<{
+        doc_id: string;
+        etag: string | null;
+        index_state: string;
+        vector_state: string | null;
+        vector_generation: string | null;
+        state: string;
+      }>();
+
+    // F3: Also repair documents missing active-generation vectors even if ETag is unchanged,
+    // without re-embedding docs whose async mutation is already accepted for the active generation.
+    const needsVectorRepair =
+      Boolean(activeProvider) &&
+      (!existing?.vector_state ||
+        existing.vector_state === "none" ||
+        existing.vector_state === "pending" ||
+        existing.vector_state === "failed" ||
+        existing.vector_generation !== activeProvider!.generation);
 
     const needsIndex =
       !existing ||
       existing.index_state !== "ready" ||
-      (obj.etag && existing.etag !== obj.etag);
+      (obj.etag && existing.etag !== obj.etag) ||
+      needsVectorRepair;
 
     if (needsIndex) {
       await indexDocumentFromR2(env, relativePath, undefined, existing?.doc_id);

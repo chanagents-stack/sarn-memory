@@ -24,6 +24,7 @@ import {
   normalizeWikiPath,
   principalCursorBinding,
   releaseDocLock,
+  verifyDocLock,
   type PrincipalContext,
 } from "../policy/access";
 import { sha256Base64Url } from "../security/crypto-totp";
@@ -140,18 +141,23 @@ export async function trashDocument(
       return { ok: false, status: 500, error: "snapshot_verification_failed", message: "Trash snapshot checksum mismatch" };
     }
 
-    // 2. Verify source is still unchanged before committing tombstone & retiring (R04).
+    // 2. (F2 fencing) Verify & renew our exclusive lease AND confirm source ETag is still unchanged
+    // immediately before retiring source and committing tombstone.
+    const leaseStillValid = await verifyDocLock(env, canonical, lockOwner);
     const recheck = await env.WIKI_BUCKET.get(`${wikiPrefix}${canonical}`);
-    if (!recheck || recheck.etag !== srcObj.etag) {
+    if (!leaseStillValid || !recheck || recheck.etag !== srcObj.etag) {
       return {
         ok: false,
         status: 409,
-        error: "source_modified_concurrently",
-        message: "Source changed concurrently; original retained safely",
+        error: "lease_expired_or_concurrent_write",
+        message: "Lease expired or source changed concurrently; original retained safely",
       };
     }
 
-    // 3. Record trash metadata + immediately tombstone catalog & purge FTS/chunks/vectors.
+    // 3. Retire source R2 object immediately while fenced lease is freshly renewed & verified.
+    await env.WIKI_BUCKET.delete(`${wikiPrefix}${canonical}`);
+
+    // 4. Record trash metadata + immediately tombstone catalog & purge FTS/chunks/vectors.
     const existingDoc = await env.SEARCH_DB.prepare(
       "SELECT doc_id, title, revision FROM documents WHERE path = ? AND state = 'active' LIMIT 1",
     )
@@ -208,9 +214,6 @@ export async function trashDocument(
       versionNum: revAtDelete,
       summary: safeReason || "Moved to trash",
     });
-
-    // 4. Retire source R2 object under exclusive lease.
-    await env.WIKI_BUCKET.delete(`${wikiPrefix}${canonical}`);
 
     return {
       ok: true,

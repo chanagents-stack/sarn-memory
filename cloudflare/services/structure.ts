@@ -21,6 +21,7 @@ import {
   normalizeWikiPath,
   releaseDocLock,
   resolveActiveDocId,
+  verifyDocLock,
   type PrincipalContext,
 } from "../policy/access";
 import { sha256Base64Url } from "../security/crypto-totp";
@@ -252,6 +253,13 @@ export async function moveDocument(
   const now = Date.now();
   const actionKind = input.action || "move";
 
+  // Snapshot exact current ETags of every backlink in the manifest (F5 drift detection).
+  const backlinkManifest: Array<{ path: string; etag: string }> = [];
+  for (const blPath of backlinks) {
+    const blObj = await env.WIKI_BUCKET.get(`${wikiPrefix}${blPath}`);
+    if (blObj) backlinkManifest.push({ path: blPath, etag: blObj.etag });
+  }
+
   if (dryRun) {
     const planId = `plan_move_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`;
     const expiresAt = now + PLAN_TTL_MS;
@@ -262,7 +270,7 @@ export async function moveDocument(
       .bind(
         planId,
         principal.actor,
-        JSON.stringify({ src, dst, etag: srcObj.etag, backlinks, allowBareBasename }),
+        JSON.stringify({ src, dst, etag: srcObj.etag, backlinks: backlinkManifest, allowBareBasename }),
         expiresAt,
         now,
       )
@@ -277,7 +285,7 @@ export async function moveDocument(
         source_path: src,
         destination_path: dst,
         source_etag: srcObj.etag,
-        affected_backlinks: backlinks,
+        affected_backlinks: backlinkManifest.map((b) => b.path),
         unwritable_backlinks_count: backlinkScan.unwritableCount,
         bare_basename_ambiguous: !allowBareBasename,
       },
@@ -297,12 +305,33 @@ export async function moveDocument(
   if (!plan || plan.actor_id !== principal.actor || plan.consumed_at !== null || plan.expires_at <= now) {
     return { ok: false, status: 409, error: "invalid_or_expired_plan", message: "Plan missing, expired, or already executed" };
   }
-  const manifest = JSON.parse(plan.manifest_json) as { src: string; dst: string; etag: string };
+  const manifest = JSON.parse(plan.manifest_json) as {
+    src: string;
+    dst: string;
+    etag: string;
+    backlinks?: Array<{ path: string; etag: string }>;
+    allowBareBasename?: boolean;
+  };
   if (manifest.src !== src || manifest.dst !== dst || manifest.etag !== srcObj.etag) {
     return { ok: false, status: 409, error: "plan_manifest_mismatch", message: "Source changed since preview" };
   }
 
-  // R04: Acquire per-document mutation leases on both source and destination.
+  // F5: Verify backlink membership, backlink ETags, and basename ambiguity have NOT drifted since preview!
+  const approvedBacklinks = Array.isArray(manifest.backlinks) ? manifest.backlinks : [];
+  if (
+    manifest.allowBareBasename !== allowBareBasename ||
+    approvedBacklinks.length !== backlinkManifest.length ||
+    approvedBacklinks.some((a, i) => a.path !== backlinkManifest[i]?.path || a.etag !== backlinkManifest[i]?.etag)
+  ) {
+    return {
+      ok: false,
+      status: 409,
+      error: "plan_manifest_drift",
+      message: "Backlinks or basename ambiguity changed since preview; request a fresh preview",
+    };
+  }
+
+  // F2: Acquire per-document mutation leases on both source and destination.
   const [firstPath, secondPath] = src < dst ? [src, dst] : [dst, src];
   const lock1 = await acquireDocLock(env, firstPath);
   if (!lock1) {
@@ -313,6 +342,7 @@ export async function moveDocument(
     await releaseDocLock(env, firstPath, lock1);
     return { ok: false, status: 409, error: "document_locked", message: "Concurrent mutation in progress; retry" };
   }
+  const srcLockOwner = firstPath === src ? lock1 : lock2;
 
   try {
     const freshSrc = await env.WIKI_BUCKET.get(`${wikiPrefix}${src}`);
@@ -334,18 +364,23 @@ export async function moveDocument(
       return { ok: false, status: 500, error: "copy_verification_failed", message: "Destination checksum verification failed; source retained" };
     }
 
-    // Step 3: Verify source is still unchanged before retiring & committing canonical mapping (R04).
+    // Step 3 (F2 fencing): Verify & renew our exclusive source lease AND confirm source ETag is still unchanged
+    // immediately before retiring source and committing D1 canonical mapping.
+    const leaseStillValid = await verifyDocLock(env, src, srcLockOwner);
     const checkSrc = await env.WIKI_BUCKET.get(`${wikiPrefix}${src}`);
-    if (!checkSrc || checkSrc.etag !== srcObj.etag) {
+    if (!leaseStillValid || !checkSrc || checkSrc.etag !== srcObj.etag) {
       return {
         ok: false,
         status: 409,
-        error: "source_modified_concurrently",
-        message: "Source changed concurrently; original retained safely",
+        error: "lease_expired_or_concurrent_write",
+        message: "Lease expired or source changed concurrently; original retained safely",
       };
     }
 
-    // Step 4: Commit immutable doc_id -> new canonical path in D1 (R03).
+    // Step 4: Retire source R2 object immediately while fenced lease is freshly renewed & verified.
+    await env.WIKI_BUCKET.delete(`${wikiPrefix}${src}`);
+
+    // Step 5: Commit immutable doc_id -> new canonical path in D1 (R03).
     const existingDoc = await env.SEARCH_DB.prepare(
       "SELECT doc_id, revision FROM documents WHERE path = ? AND state = 'active' LIMIT 1",
     )
@@ -367,7 +402,7 @@ export async function moveDocument(
 
     await env.SEARCH_DB.prepare("UPDATE action_plans SET consumed_at = ? WHERE plan_id = ?").bind(now, plan.plan_id).run();
 
-    // Step 5: Record revision preserving immutable doc_id.
+    // Step 6: Record revision preserving immutable doc_id.
     await recordRevision(env, {
       relativePath: dst,
       content: srcBytes,
@@ -382,27 +417,27 @@ export async function moveDocument(
       docIdOverride: docId,
     });
 
-    // Step 6: Update permitted backlinks with ambiguity-aware Markdown parser + conditional PUT + history (R07).
+    // Step 7: Update ONLY the exact approved backlinks at their approved ETags (F5 + R07).
     const updatedBacklinks: string[] = [];
     const ambiguousBacklinks: string[] = [];
-    for (const blPath of backlinks) {
-      const blObj = await env.WIKI_BUCKET.get(`${wikiPrefix}${blPath}`);
-      if (!blObj) continue;
+    for (const bl of approvedBacklinks) {
+      const blObj = await env.WIKI_BUCKET.get(`${wikiPrefix}${bl.path}`);
+      if (!blObj || blObj.etag !== bl.etag) continue;
       const blText = await blObj.text();
       const rewritten = rewriteMarkdownWikilinks(blText, src, dst, { allowBareBasename });
-      if (rewritten.ambiguous > 0) ambiguousBacklinks.push(blPath);
+      if (rewritten.ambiguous > 0) ambiguousBacklinks.push(bl.path);
       if (rewritten.count > 0) {
-        const savedBl = await env.WIKI_BUCKET.put(`${wikiPrefix}${blPath}`, rewritten.updated, {
-          onlyIf: { etagMatches: blObj.etag },
+        const savedBl = await env.WIKI_BUCKET.put(`${wikiPrefix}${bl.path}`, rewritten.updated, {
+          onlyIf: { etagMatches: bl.etag },
         });
         if (savedBl) {
-          updatedBacklinks.push(blPath);
-          const blDocId = await resolveActiveDocId(env, blPath);
+          updatedBacklinks.push(bl.path);
+          const blDocId = await resolveActiveDocId(env, bl.path);
           await recordRevision(env, {
-            relativePath: blPath,
+            relativePath: bl.path,
             content: rewritten.updated,
             etag: savedBl.etag,
-            parentEtag: blObj.etag,
+            parentEtag: bl.etag,
             actorType: principal.role,
             actorId: principal.actor,
             actorLabel: principal.label || principal.actor,
@@ -411,13 +446,10 @@ export async function moveDocument(
             summary: `Updated wikilink from ${src} to ${dst}`,
             docIdOverride: blDocId ?? undefined,
           });
-          await indexDocumentFromR2(env, blPath, undefined, blDocId ?? undefined).catch(() => {});
+          await indexDocumentFromR2(env, bl.path, undefined, blDocId ?? undefined).catch(() => {});
         }
       }
     }
-
-    // Step 7: Retire source R2 object under exclusive lease after verification.
-    await env.WIKI_BUCKET.delete(`${wikiPrefix}${src}`);
 
     // Step 8: Re-index destination using explicit immutable docId (R03: no UNIQUE constraint failure).
     await purgeDocumentIndex(env, docId);

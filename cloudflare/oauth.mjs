@@ -42,6 +42,37 @@ function identity(key, agent) {
   if (agent) headers.set("X-Sarn-Agent-Id", agent);
   return new Request(issuer + "/api/mcp", { headers });
 }
+function oauthGrantCapabilities(permission) {
+  if (permission === "curator") {
+    return ["document.read", "document.discover", "document.write", "structure.manage"];
+  }
+  if (permission === "edit") {
+    return ["document.read", "document.discover", "document.write"];
+  }
+  return ["document.read", "document.discover"];
+}
+
+function keyMatchesOAuthPermission(who, permission) {
+  if (!who?.ok || who.role !== "agent") return false;
+  if (permission === "read") return who.scope === "read";
+  if (permission === "edit") return who.scope === "edit";
+  if (permission === "curator") {
+    const hasStructure =
+      who.preset === "L3" ||
+      who.preset === "L4" ||
+      (Array.isArray(who.capabilities) && who.capabilities.includes("structure.manage"));
+    return who.scope === "edit" && hasStructure;
+  }
+  return false;
+}
+
+function allowedOAuthPermissions(env) {
+  const perms = ["read"];
+  if (env.OAUTH_ALLOW_EDIT === "true") perms.push("edit");
+  if (env.OAUTH_ALLOW_STRUCTURE === "true") perms.push("curator");
+  return perms;
+}
+
 async function authorize(req, env) {
   if (new URL(req.url).pathname !== "/oauth/authorize") return error(404);
   const auth = env.OAUTH_PROVIDER;
@@ -56,20 +87,33 @@ async function authorize(req, env) {
     a.scope.some((s) => s !== scope && s !== "offline_access")
   )
     return error(400);
+  const allowedPerms = allowedOAuthPermissions(env);
   if (req.method === "GET") {
     const nonce = randomToken();
     const binding = await sha256Base64Url(nonce + req.url);
+    const hasElevated = allowedPerms.length > 1;
+    const summaryText = hasElevated
+      ? "อนุญาตให้ Dot / ChatGPT เชื่อมต่อ SARN MCP ตามระดับสิทธิ์ที่เลือกสูงสุด 7 วัน หรือจนกว่าคีย์จะหมดอายุหรือถูกเพิกถอน ระบบจะจำกัดสิทธิ์ไม่เกินขอบเขตที่ยินยอมในหน้านี้เสมอ"
+      : "อนุญาตให้ ChatGPT อ่าน Wiki เท่านั้นผ่าน SARN MCP สูงสุด 7 วัน หรือจนกว่าคีย์จะหมดอายุหรือถูกเพิกถอน ระบบเก็บคีย์แบบเข้ารหัสใน Cloudflare KV และส่งเฉพาะโทเคน OAuth ให้ ChatGPT";
+    const permissionControl = hasElevated
+      ? `<label>ระดับสิทธิ์ที่อนุญาต<select name="permission" required>
+<option value="read">อ่านและค้นหาเท่านั้น (L1 Reader)</option>
+${allowedPerms.includes("edit") ? '<option value="edit">อ่าน ค้นหา และเขียนแก้ไข Wiki (L2 Contributor — แนะนำสำหรับ Dot)</option>' : ""}
+${allowedPerms.includes("curator") ? '<option value="curator">อ่าน เขียน และจัดระเบียบโฟลเดอร์/ย้ายไฟล์ (L3 Curator)</option>' : ""}
+</select></label>
+<p>คีย์ที่ใส่ต้องมีสิทธิ์ตรงกับระดับที่เลือก ระบบจะไม่อนุญาตสิทธิ์เสริม (เช่น reindex, history, trash) เกินขอบเขตที่เลือก</p>`
+      : `<p>ใช้คีย์เฉพาะ ChatGPT ที่มีสิทธิ์อ่าน Wiki เท่านั้น คีย์แก้ไขและนำเข้าใช้เชื่อมต่อไม่ได้</p>
+<input type="hidden" name="permission" value="read">`;
     return new Response(
       `<!doctype html><html lang="th"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>เชื่อมต่อ ChatGPT · SARN</title>
 <style>body{font:17px/1.65 system-ui;background:#181b15;color:#fff8f0;margin:8vh auto;max-width:29rem;padding:1.5rem}h1,a{color:#ffd9c8}input,select,button{font:inherit;padding:.6rem;border-radius:.5rem;border:none}input,select{display:block;width:100%;box-sizing:border-box;margin:.25rem 0 1rem}button{background:#ffd9c8;cursor:pointer}button+button{background:#ccc}</style>
 <h1>SARN · เชื่อมต่อ ChatGPT</h1>
-<p>อนุญาตให้ ChatGPT อ่าน Wiki เท่านั้นผ่าน SARN MCP สูงสุด 7 วัน หรือจนกว่าคีย์จะหมดอายุหรือถูกเพิกถอน ระบบเก็บคีย์แบบเข้ารหัสใน Cloudflare KV และส่งเฉพาะโทเคน OAuth ให้ ChatGPT</p>
+<p>${summaryText}</p>
 <p><a href="/connect/keys/" target="_blank" rel="noopener noreferrer">จัดการคีย์ผ่านบัญชี SARN</a></p>
 <form method="post" autocomplete="off"><input type="hidden" name="nonce" value="${nonce}">
 <label>SARN Agent Key<input name="key" type="password" required maxlength="8192" autocomplete="off"></label>
-<p>ใช้คีย์เฉพาะ ChatGPT ที่มีสิทธิ์อ่าน Wiki เท่านั้น คีย์แก้ไขและนำเข้าใช้เชื่อมต่อไม่ได้</p>
-<input type="hidden" name="permission" value="read">
+${permissionControl}
 <button name="decision" value="allow">อนุญาต</button> <button name="decision" value="deny" formnovalidate>ยกเลิก</button></form></html>`,
       {
         headers: {
@@ -114,43 +158,32 @@ async function authorize(req, env) {
     !/^[!-~]+$/.test(key) || data.has("agent")
   )
     return error(400);
-  const allowEdit = env.OAUTH_ALLOW_EDIT === "true";
   const requestedPerm = data.get("permission");
-  const allowedPerms = allowEdit ? ["read", "edit"] : ["read"];
   if (!key.startsWith("sarn_v1_")) return error(401, "Managed key required");
   const who = await authenticateRequest(identity(key), env);
-  if (
-    !who.ok ||
-    who.role !== "agent" ||
-    !allowedPerms.includes(who.scope) ||
-    who.scope !== requestedPerm
-  )
+  if (!allowedPerms.includes(requestedPerm) || !keyMatchesOAuthPermission(who, requestedPerm))
     return error(
       who.ok ? 403 : who.status,
       "Use a dedicated managed key matching the consented permission. Check its expiry or revocation and retry.",
     );
-  const grantCaps =
-    who.scope === "edit"
-      ? ["document.read", "document.discover", "document.write"]
-      : ["document.read", "document.discover"];
+  const grantCaps = oauthGrantCapabilities(requestedPerm);
   const grant = await auth.completeAuthorization({
     request: a,
     userId: await sha256Base64Url(JSON.stringify([who.actor, key])),
     scope: a.scope,
-    metadata: { permission: who.scope, grantCaps },
-    props: { key, actor: who.actor, permission: who.scope, grantCaps, until: Date.now() + 604800000 },
+    metadata: { permission: requestedPerm, grantCaps },
+    props: { key, actor: who.actor, permission: requestedPerm, grantCaps, until: Date.now() + 604800000 },
   });
   return redirect(grant.redirectTo);
 }
 // Only the provider's encrypted grant props carry the Agent Key. Never use
 // a session cookie, client-supplied identity or client metadata as an agent.
 async function checkGrant({ key, actor, permission, until }, env) {
-  const allowEdit = env.OAUTH_ALLOW_EDIT === "true";
-  const permOk = permission === "read" || (allowEdit && permission === "edit");
-  if (!key?.startsWith("sarn_v1_") || !actor || !permOk || !(until > Date.now())) return 401;
+  const allowedPerms = allowedOAuthPermissions(env);
+  if (!key?.startsWith("sarn_v1_") || !actor || !allowedPerms.includes(permission) || !(until > Date.now())) return 401;
   const who = await authenticateRequest(identity(key, actor), env);
   if (!who.ok) return [429, 503].includes(who.status) ? who.status : 401;
-  return who.role === "agent" && who.actor === actor && who.scope === permission ? 200 : 401;
+  return who.actor === actor && keyMatchesOAuthPermission(who, permission) ? 200 : 401;
 }
 
 const provider = new OAuthProvider({
@@ -206,9 +239,7 @@ const provider = new OAuthProvider({
       for (const [k, v] of id.headers) forward.headers.set(k, v);
       const grantCaps = Array.isArray(ctx.props.grantCaps)
         ? ctx.props.grantCaps
-        : ctx.props.permission === "edit"
-          ? ["document.read", "document.discover", "document.write"]
-          : ["document.read", "document.discover"];
+        : oauthGrantCapabilities(ctx.props.permission);
       forward.headers.set("X-Sarn-OAuth-Grant-Caps", grantCaps.join(","));
       return worker.fetch(forward, env, ctx);
     },
