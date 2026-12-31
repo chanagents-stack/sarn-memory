@@ -3,7 +3,7 @@
 
 CREATE TABLE IF NOT EXISTS documents (
   doc_id TEXT PRIMARY KEY NOT NULL,
-  path TEXT UNIQUE NOT NULL,
+  path TEXT NOT NULL,
   title TEXT NOT NULL,
   category TEXT NOT NULL DEFAULT '',
   tags_json TEXT NOT NULL DEFAULT '[]',
@@ -24,6 +24,9 @@ CREATE TABLE IF NOT EXISTS documents (
   updated_by_actor_id TEXT,
   updated_by_label TEXT
 );
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_documents_active_path
+  ON documents(path) WHERE state = 'active';
 
 CREATE INDEX IF NOT EXISTS idx_documents_state_vis_path
   ON documents(state, visibility, path);
@@ -246,3 +249,10 @@ CREATE INDEX IF NOT EXISTS idx_activity_created
 
 CREATE INDEX IF NOT EXISTS idx_activity_path_created
   ON activity_events(path, created_at DESC);
+
+-- R04: Per-document mutation lease table to serialize write/move/trash/restore paths.
+CREATE TABLE IF NOT EXISTS doc_locks (
+  path TEXT PRIMARY KEY NOT NULL,
+  owner_id TEXT NOT NULL,
+  lease_until INTEGER NOT NULL
+);

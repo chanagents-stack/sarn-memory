@@ -32,8 +32,21 @@ import { accountTotp } from "./security/auth-state";
 import { randomToken, sha256Base64Url } from "./security/crypto-totp";
 import { actorLimited, overloaded, shouldLimit, type RateContext } from "./middleware/rate-observe";
 import { readBoundedJson, BodyTooLarge } from "./middleware/body";
-import { isFeatureEnabled, isProtectedRelativePath } from "./policy/access";
-import { hasCapability, isPathWithinAllowedPrefixes, isToolAllowedForPrincipal, resolvePrincipal } from "./policy/rbac";
+import {
+  acquireDocLock,
+  isFeatureEnabled,
+  isPathTrashed,
+  isProtectedRelativePath,
+  releaseDocLock,
+} from "./policy/access";
+import {
+  hasCapability,
+  isKnownCapability,
+  isPathWithinAllowedPrefixes,
+  isToolAllowedForPrincipal,
+  resolvePrincipal,
+  type Capability,
+} from "./policy/rbac";
 import { getIndexStatus, listDocuments } from "./services/catalog";
 import { drainOutbox, recordWriteAndEnqueue, reconcileCatalog } from "./services/indexer";
 import { findRelatedDocuments, hybridSearch } from "./services/retrieval";
@@ -859,6 +872,17 @@ async function handleMcp(
     return mcpJson(request, env, rpcError(null, -32700, "Parse error"), 400);
   }
 
+function parseOAuthGrantCaps(request: Request): Set<Capability> | null {
+  const raw = request.headers.get("X-Sarn-OAuth-Grant-Caps");
+  if (!raw) return null;
+  const set = new Set<Capability>();
+  for (const part of raw.split(",")) {
+    const trimmed = part.trim();
+    if (isKnownCapability(trimmed)) set.add(trimmed);
+  }
+  return set;
+}
+
   const messages = Array.isArray(payload) ? payload : [payload];
   const listing = messages.find((message) => isRecord(message) && message.method === "tools/list");
   let listedPrincipal: ReturnType<typeof resolvePrincipal> | undefined;
@@ -869,7 +893,7 @@ async function handleMcp(
     if (env.ACTOR_MODE && await actorLimited(env,(await sha256Base64Url("agent:" + auth.actor)).slice(0,20),"read")) {
       return mcpJson(request,env,rpcError(null,-32000,"Rate limited"),429,{"retry-after":"60"});
     }
-    listedPrincipal = resolvePrincipal(env, auth);
+    listedPrincipal = resolvePrincipal(env, auth, parseOAuthGrantCaps(request));
   }
   const server = new McpServer({ name: "sarn-memory", version: "1.1.0" });
   for (const tool of MCP_TOOLS) {
@@ -1031,7 +1055,16 @@ async function dispatchApi(request: Request, env: Env, url: URL, ctx: RateContex
   }
   if (env.ACTOR_MODE) audit.actorId = (await sha256Base64Url(auth.role + ":" + auth.actor)).slice(0,20);
   if (auth.role === "agent" && !auth.scope) return apiJson(request, env, { error: "scope_forbidden" }, 403);
-  const principal = resolvePrincipal(env, auth);
+  const oauthGrantCaps = request.headers.get("X-Sarn-OAuth-Grant-Caps")
+    ? new Set<Capability>(
+        request.headers
+          .get("X-Sarn-OAuth-Grant-Caps")!
+          .split(",")
+          .map((s) => s.trim())
+          .filter(isKnownCapability),
+      )
+    : null;
+  const principal = resolvePrincipal(env, auth, oauthGrantCaps);
   const isWikiSearchPost = url.pathname === "/api/wiki/search" && request.method === "POST";
   const isWikiSubActionPost =
     request.method === "POST" &&
@@ -1100,6 +1133,10 @@ async function dispatchApi(request: Request, env: Env, url: URL, ctx: RateContex
   }
 
   if (url.pathname === "/api/wiki/index" && request.method === "GET") {
+    // R08: Prefix-restricted agents cannot read unscoped root index.md.
+    if (auth.role === "agent" && principal.allowedPrefixes.length > 0) {
+      return apiJson(request, env, { error: "prefix_forbidden", message: "wiki_index is restricted for prefix-scoped keys; use wiki_list" }, 403);
+    }
     const indexObj = await bucket.get(`${prefix}index.md`);
     const queryAgent = url.searchParams.get("agent_id");
     const inboxAgent = auth.role === "agent" ? auth.actor : queryAgent ? parseAgentId(queryAgent) : null;
@@ -1379,6 +1416,10 @@ async function dispatchApi(request: Request, env: Env, url: URL, ctx: RateContex
     }
 
     if (request.method === "GET") {
+      // R04: Authoritative tombstone gate prevents reading trashed docs even if R2 retirement is pending.
+      if ((isFeatureEnabled(env.SEARCH_CATALOG) || isFeatureEnabled(env.TRASH_TOOLS)) && (await isPathTrashed(env, relativePath))) {
+        return apiJson(request, env, { error: "not_found", key: r2Key }, 404);
+      }
       const obj = await bucket.get(r2Key);
       if (!obj) return apiJson(request, env, { error: "not_found", key: r2Key }, 404);
       return apiJson(request, env, { key: r2Key, etag: obj.etag, content: await obj.text() });
@@ -1397,45 +1438,54 @@ async function dispatchApi(request: Request, env: Env, url: URL, ctx: RateContex
       if (!condition) return apiJson(request, env, {
         error: "precondition_required", message: "Use If-Match with one strong ETag or If-None-Match: * for create"
       }, 428);
-      const saved = await bucket.put(r2Key, parsed.data.content, condition);
-      if (!saved) return apiJson(request, env, { error: "conflict", message: "Read the page again and merge changes" }, 412);
-      const summary = typeof parsed.data.summary === "string" ? parsed.data.summary : "Updated wiki page";
-      await appendWikiLog(bucket, prefix, actorId, "WRITE_WIKI", relativePath, summary);
-      const isCreate = request.headers.get("if-none-match") === "*";
-      const revHook = (isFeatureEnabled(env.HISTORY_TOOLS) || isFeatureEnabled(env.TRASH_TOOLS)) && env.SEARCH_DB
-        ? await recordRevision(env, {
-            relativePath,
-            content: parsed.data.content,
-            etag: saved?.etag ?? null,
-            parentEtag: request.headers.get("if-match")?.replace(/^"|"$/g, "") ?? null,
-            actorType: auth.role,
-            actorId,
-            actorLabel: principal.label,
-            channel: auth.role === "human" ? "web" : "mcp",
-            action: isCreate ? "create" : "update",
-            summary,
-          })
-        : null;
-      const catalogHook = isFeatureEnabled(env.SEARCH_CATALOG) && env.SEARCH_DB
-        ? await recordWriteAndEnqueue(env, {
-            relativePath,
-            content: parsed.data.content,
-            etag: saved?.etag ?? null,
-            actorId,
-            actorLabel: principal.label,
-          })
-        : null;
-      if (catalogHook?.event_id && isFeatureEnabled(env.AUTO_INDEX)) {
-        ctx.waitUntil(drainOutbox(env, 5).then(() => {}, () => {}));
+      const lockOwner = await acquireDocLock(env, relativePath);
+      if (!lockOwner) {
+        return apiJson(request, env, { error: "conflict", message: "Concurrent mutation in progress; retry" }, 409);
       }
-      return apiJson(request, env, {
-        ok: true,
-        key: r2Key,
-        etag: saved?.etag ?? null,
-        updated_by: actorId,
-        ...(catalogHook ? { index_state: catalogHook.index_state, job_id: catalogHook.event_id } : {}),
-        ...(revHook ? { revision_id: revHook.revision_id, version: revHook.rev_num } : {}),
-      });
+      try {
+        const saved = await bucket.put(r2Key, parsed.data.content, condition);
+        if (!saved) return apiJson(request, env, { error: "conflict", message: "Read the page again and merge changes" }, 412);
+        const summary = typeof parsed.data.summary === "string" ? parsed.data.summary : "Updated wiki page";
+        await appendWikiLog(bucket, prefix, actorId, "WRITE_WIKI", relativePath, summary);
+        const isCreate = request.headers.get("if-none-match") === "*";
+        const catalogHook = isFeatureEnabled(env.SEARCH_CATALOG) && env.SEARCH_DB
+          ? await recordWriteAndEnqueue(env, {
+              relativePath,
+              content: parsed.data.content,
+              etag: saved?.etag ?? null,
+              actorId,
+              actorLabel: principal.label,
+            })
+          : null;
+        const revHook = (isFeatureEnabled(env.HISTORY_TOOLS) || isFeatureEnabled(env.TRASH_TOOLS)) && env.SEARCH_DB
+          ? await recordRevision(env, {
+              relativePath,
+              content: parsed.data.content,
+              etag: saved?.etag ?? null,
+              parentEtag: request.headers.get("if-match")?.replace(/^"|"$/g, "") ?? null,
+              actorType: auth.role,
+              actorId,
+              actorLabel: principal.label,
+              channel: auth.role === "human" ? "web" : "mcp",
+              action: isCreate ? "create" : "update",
+              summary,
+              docIdOverride: catalogHook?.doc_id ?? undefined,
+            })
+          : null;
+        if (catalogHook?.event_id && isFeatureEnabled(env.AUTO_INDEX)) {
+          ctx.waitUntil(drainOutbox(env, 5).then(() => {}, () => {}));
+        }
+        return apiJson(request, env, {
+          ok: true,
+          key: r2Key,
+          etag: saved?.etag ?? null,
+          updated_by: actorId,
+          ...(catalogHook ? { doc_id: catalogHook.doc_id, index_state: catalogHook.index_state, job_id: catalogHook.event_id } : {}),
+          ...(revHook ? { revision_id: revHook.revision_id, version: revHook.rev_num, history_status: "recorded" } : {}),
+        });
+      } finally {
+        await releaseDocLock(env, relativePath, lockOwner);
+      }
     }
 
     return apiJson(request, env, { error: "method_not_allowed" }, 405);
@@ -1699,5 +1749,17 @@ export default {
         headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" },
       });
     }
+  },
+  async scheduled(_event: unknown, env: Env, ctx: RateContext): Promise<void> {
+    // R06: Periodic durable outbox drain and bounded catalog reconciliation.
+    if (!isFeatureEnabled(env.AUTO_INDEX) || !env.SEARCH_DB || !env.WIKI_BUCKET) return;
+    ctx.waitUntil(
+      (async () => {
+        await drainOutbox(env, 25);
+        await reconcileCatalog(env, { maxDocuments: 50 });
+      })().catch(() => {
+        console.warn("scheduled_auto_index_failed");
+      }),
+    );
   },
 };

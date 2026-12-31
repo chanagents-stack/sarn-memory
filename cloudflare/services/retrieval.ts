@@ -12,7 +12,7 @@ import {
   isFeatureEnabled,
   normalizeFolderPrefix,
   normalizeWikiPath,
-  stableDocId,
+  resolveActiveDocId,
   type PrincipalContext,
 } from "../policy/access";
 import { searchKeyword, type SearchDocumentsInput, type ServiceResult } from "./catalog";
@@ -225,7 +225,10 @@ export async function findRelatedDocuments(
     return { ok: false, status: 400, error: "invalid_limit", message: "limit must be 1..25" };
   }
 
-  const docId = await stableDocId(canonical);
+  const docId = await resolveActiveDocId(env, canonical);
+  if (!docId) {
+    return { ok: false, status: 404, error: "not_found", message: "Document not found" };
+  }
   const sourceDoc = await env.SEARCH_DB.prepare(
     "SELECT doc_id, path, tags_json FROM documents WHERE doc_id = ? AND state = 'active'",
   )

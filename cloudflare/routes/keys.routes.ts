@@ -25,8 +25,14 @@ type Row = {
   revoked_at: number | null;
   last_used: number | null;
 };
-const fields =
+const legacyFields = "id,agent,scope,created_at,created_by,expires_at,last_used,revoked_at,revoked_by,replaces";
+const v2Fields =
   "id,agent,scope,role_preset,capabilities_json,allowed_prefixes_json,policy_version,label,owner_label,created_at,created_by,expires_at,last_used,revoked_at,revoked_by,replaces";
+
+function isMissingColumnError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err ?? "");
+  return /no such column/i.test(msg);
+}
 const keyId = /^[A-Za-z0-9_-]{16}$/;
 const tokenFormat = /^sarn_v1_([A-Za-z0-9_-]{16})\.([A-Za-z0-9_-]{43})$/;
 
@@ -48,12 +54,23 @@ export async function managedAuth(request: Request, env: Env, token: string): Pr
   if (!db) return denied(503);
   if (await overloaded(env, "key-lookup")) return denied(429);
   try {
-    const row = await db
-      .prepare(
-        "SELECT agent,scope,role_preset,capabilities_json,allowed_prefixes_json,label,last_used,expires_at,revoked_at FROM agent_keys WHERE id=? AND digest=?",
-      )
-      .bind(match[1], await sha256Base64Url(token))
-      .first<Row>();
+    const digest = await sha256Base64Url(token);
+    let row: Row | null = null;
+    try {
+      row = await db
+        .prepare(
+          "SELECT agent,scope,role_preset,capabilities_json,allowed_prefixes_json,label,last_used,expires_at,revoked_at FROM agent_keys WHERE id=? AND digest=?",
+        )
+        .bind(match[1], digest)
+        .first<Row>();
+    } catch (err) {
+      if (!isMissingColumnError(err)) throw err;
+      // Backward-compatible fallback for existing production KEY_DB prior to 0001 migration.
+      row = await db
+        .prepare("SELECT agent,scope,last_used,expires_at,revoked_at FROM agent_keys WHERE id=? AND digest=?")
+        .bind(match[1], digest)
+        .first<Row>();
+    }
     const now = Date.now();
     const claimed = request.headers.get("X-Sarn-Agent-Id");
     if (!row || row.revoked_at !== null || row.expires_at <= now ||
@@ -72,7 +89,9 @@ export async function managedAuth(request: Request, env: Env, token: string): Pr
         // fail closed
       }
     }
-    const allowedPrefixes = parseAllowedPrefixes(row.allowed_prefixes_json);
+    const prefixCheck = parseAllowedPrefixes(row.allowed_prefixes_json);
+    if (prefixCheck.malformed) return denied();
+    const allowedPrefixes = prefixCheck.prefixes;
     return {
       ok: true,
       actor: row.agent,
@@ -109,7 +128,13 @@ export async function manageKeys(req: Request, env: Env, session: SessionPayload
   const csrf = await hmacSign("keys:" + session.sub + ":" + session.totp_at, env.SESSION_SECRET);
   try {
     if (req.method === "GET") {
-      const { results } = await db.prepare("SELECT " + fields + " FROM agent_keys ORDER BY created_at DESC").all<Row>();
+      let results: Row[];
+      try {
+        ({ results } = await db.prepare("SELECT " + v2Fields + " FROM agent_keys ORDER BY created_at DESC").all<Row>());
+      } catch (err) {
+        if (!isMissingColumnError(err)) throw err;
+        ({ results } = await db.prepare("SELECT " + legacyFields + " FROM agent_keys ORDER BY created_at DESC").all<Row>());
+      }
       return reply({ keys: results, csrf, validUntil: session.exp, writeUntil });
     }
     if (req.method !== "POST") return reply({ error: "method_not_allowed" }, 405);

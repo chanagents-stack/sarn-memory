@@ -130,22 +130,27 @@ export function isKnownCapability(value: string): value is Capability {
   return ALL_CAPABILITIES.has(value);
 }
 
-export function parseAllowedPrefixes(rawJson: string | null | undefined): string[] {
-  if (!rawJson) return [];
+export function parseAllowedPrefixes(rawJson: string | null | undefined): {
+  prefixes: string[];
+  malformed: boolean;
+} {
+  if (rawJson === undefined || rawJson === null || rawJson === "") {
+    return { prefixes: [], malformed: false };
+  }
   try {
     const parsed = JSON.parse(rawJson);
-    if (!Array.isArray(parsed)) return [];
+    if (!Array.isArray(parsed)) return { prefixes: [], malformed: true };
     const out: string[] = [];
     for (const item of parsed) {
-      if (typeof item !== "string") continue;
+      if (typeof item !== "string") return { prefixes: [], malformed: true };
       const norm = normalizeFolderPrefix(item);
-      if (norm !== null && norm !== "" && !out.includes(norm)) {
-        out.push(norm);
-      }
+      if (norm === null || norm === "") return { prefixes: [], malformed: true };
+      if (!out.includes(norm)) out.push(norm);
     }
-    return out;
+    return { prefixes: out, malformed: false };
   } catch {
-    return [];
+    // Malformed persisted policy MUST fail closed, never widen to unrestricted.
+    return { prefixes: [], malformed: true };
   }
 }
 
@@ -172,6 +177,7 @@ export function resolvePrincipal(
     keyId?: string;
     label?: string;
   },
+  oauthGrantCaps?: Set<Capability> | null,
 ): EffectivePrincipal {
   const catalogEnabled = isFeatureEnabled(env.SEARCH_CATALOG);
   if (auth.role === "human") {
@@ -184,12 +190,22 @@ export function resolvePrincipal(
     };
   }
 
-  const caps = resolveCapabilitiesForKey({
+  let caps = resolveCapabilitiesForKey({
     scope: auth.scope ?? "read",
     preset: auth.preset ?? null,
     capabilitiesJson: auth.capabilities ? JSON.stringify(auth.capabilities) : null,
     catalogEnabled,
   });
+
+  // R02: Intersect key capabilities with OAuth grant capabilities when called via /oauth/mcp.
+  // An OAuth token can NEVER exceed the capabilities explicitly consented in its grant.
+  if (oauthGrantCaps) {
+    const intersected = new Set<Capability>();
+    for (const c of caps) {
+      if (oauthGrantCaps.has(c)) intersected.add(c);
+    }
+    caps = intersected;
+  }
 
   return {
     actor: auth.actor,

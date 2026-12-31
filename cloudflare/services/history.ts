@@ -13,13 +13,16 @@
 import type { Env } from "../types";
 import { normalizePrefix } from "../middleware/path-guard";
 import {
+  acquireDocLock,
   canAccessWikiPath,
   decodeSignedCursor,
   encodeSignedCursor,
   isIndexableWikiPath,
+  newImmutableDocId,
   normalizeWikiPath,
   principalCursorBinding,
-  stableDocId,
+  releaseDocLock,
+  resolveActiveDocId,
   type PrincipalContext,
 } from "../policy/access";
 import { sha256Base64Url } from "../security/crypto-totp";
@@ -103,7 +106,10 @@ export async function recordRevision(
 
   try {
     const now = Date.now();
-    const docId = input.docIdOverride || (await stableDocId(input.relativePath));
+    const docId =
+      input.docIdOverride ||
+      (await resolveActiveDocId(env, input.relativePath)) ||
+      newImmutableDocId();
     const contentHash = (await sha256Base64Url(input.content)).slice(0, 32);
     const prev = await env.SEARCH_DB.prepare(
       "SELECT revision_id, rev_num, etag FROM revisions WHERE doc_id = ? ORDER BY rev_num DESC LIMIT 1",
@@ -167,14 +173,8 @@ export async function recordRevision(
 }
 
 async function resolveDocIdForPath(env: Env, relativePath: string): Promise<string | null> {
-  if (!env.SEARCH_DB) return null;
-  const row = await env.SEARCH_DB.prepare(
-    "SELECT doc_id FROM documents WHERE path = ? AND state = 'active' AND visibility = 'shared'",
-  )
-    .bind(relativePath)
-    .first<{ doc_id: string }>();
-  if (row?.doc_id) return row.doc_id;
-  return await stableDocId(relativePath);
+  // R03/R08: Resolve strictly by active canonical path; never fall back to a path hash.
+  return resolveActiveDocId(env, relativePath);
 }
 
 export async function listHistory(
@@ -247,8 +247,10 @@ export async function listHistory(
       created_at: number;
     }>();
 
-  const hasMore = results.length > limit;
-  const page = results.slice(0, limit);
+  // R08: Enforce historical path policy on every revision (cross-prefix moves never leak unauthorized history).
+  const permitted = results.filter((r) => canAccessWikiPath(principal, r.path_at_commit, "discover"));
+  const hasMore = permitted.length > limit;
+  const page = permitted.slice(0, limit);
   const nextCursor = hasMore ? await encodeSignedCursor(env, binding, { offset: offset + limit }) : null;
 
   return {
@@ -299,13 +301,14 @@ export async function readVersion(
   if (!docId) return { ok: false, status: 404, error: "not_found", message: "Document not found" };
 
   const rev = await env.SEARCH_DB.prepare(
-    `SELECT revision_id, rev_num, actor_label, action, etag, snapshot_ref, created_at
+    `SELECT revision_id, rev_num, path_at_commit, actor_label, action, etag, snapshot_ref, created_at
      FROM revisions WHERE doc_id = ? AND revision_id = ?`,
   )
     .bind(docId, input.version_id)
     .first<{
       revision_id: string;
       rev_num: number;
+      path_at_commit: string;
       actor_label: string;
       action: string;
       etag: string | null;
@@ -313,7 +316,9 @@ export async function readVersion(
       created_at: number;
     }>();
 
-  if (!rev) return { ok: false, status: 404, error: "not_found", message: "Revision not found" };
+  if (!rev || !canAccessWikiPath(principal, rev.path_at_commit, "discover")) {
+    return { ok: false, status: 404, error: "not_found", message: "Revision not found" };
+  }
 
   const snap = await env.WIKI_BUCKET.get(rev.snapshot_ref);
   if (!snap) return { ok: false, status: 404, error: "snapshot_missing", message: "Historical snapshot unavailable" };
@@ -480,49 +485,59 @@ export async function restoreVersion(
     return { ok: false, status: 409, error: "plan_manifest_mismatch", message: "Document state changed since preview" };
   }
 
-  const saved = await env.WIKI_BUCKET.put(`${prefix}${canonical}`, versionRes.data.content, {
-    onlyIf: { etagMatches: currentObj.etag },
-  });
-  if (!saved) {
-    return { ok: false, status: 412, error: "conflict", message: "Concurrent write detected during restore" };
+  const lockOwner = await acquireDocLock(env, canonical);
+  if (!lockOwner) {
+    return { ok: false, status: 409, error: "document_locked", message: "Concurrent mutation in progress; retry" };
   }
 
-  await env.SEARCH_DB.prepare("UPDATE action_plans SET consumed_at = ? WHERE plan_id = ?").bind(now, plan.plan_id).run();
+  try {
+    const saved = await env.WIKI_BUCKET.put(`${prefix}${canonical}`, versionRes.data.content, {
+      onlyIf: { etagMatches: currentObj.etag },
+    });
+    if (!saved) {
+      return { ok: false, status: 412, error: "conflict", message: "Concurrent write detected during restore" };
+    }
 
-  const docId = await resolveDocIdForPath(env, canonical);
-  const rev = await recordRevision(env, {
-    relativePath: canonical,
-    content: versionRes.data.content,
-    etag: saved.etag,
-    parentEtag: currentObj.etag,
-    actorType: principal.role,
-    actorId: principal.actor,
-    actorLabel: principal.label || principal.actor,
-    channel: input.channel || "mcp",
-    action: "restore",
-    summary: `Restored from version v${versionRes.data.version}`,
-    restoredFromRevisionId: input.version_id,
-    docIdOverride: docId ?? undefined,
-  });
+    await env.SEARCH_DB.prepare("UPDATE action_plans SET consumed_at = ? WHERE plan_id = ?").bind(now, plan.plan_id).run();
 
-  await recordWriteAndEnqueue(env, {
-    relativePath: canonical,
-    content: versionRes.data.content,
-    etag: saved.etag,
-    actorId: principal.actor,
-    actorLabel: principal.label || principal.actor,
-  });
-  await indexDocumentFromR2(env, canonical).catch(() => {});
-
-  return {
-    ok: true,
-    data: {
-      ok: true,
-      path: canonical,
+    const docId = await resolveDocIdForPath(env, canonical);
+    const rev = await recordRevision(env, {
+      relativePath: canonical,
+      content: versionRes.data.content,
       etag: saved.etag,
-      revision_id: rev?.revision_id ?? null,
-      version: rev?.rev_num ?? null,
-      restored_from: input.version_id,
-    },
-  };
+      parentEtag: currentObj.etag,
+      actorType: principal.role,
+      actorId: principal.actor,
+      actorLabel: principal.label || principal.actor,
+      channel: input.channel || "mcp",
+      action: "restore",
+      summary: `Restored from version v${versionRes.data.version}`,
+      restoredFromRevisionId: input.version_id,
+      docIdOverride: docId ?? undefined,
+    });
+
+    await recordWriteAndEnqueue(env, {
+      relativePath: canonical,
+      content: versionRes.data.content,
+      etag: saved.etag,
+      actorId: principal.actor,
+      actorLabel: principal.label || principal.actor,
+      docIdOverride: docId ?? undefined,
+    });
+    await indexDocumentFromR2(env, canonical, undefined, docId ?? undefined).catch(() => {});
+
+    return {
+      ok: true,
+      data: {
+        ok: true,
+        path: canonical,
+        etag: saved.etag,
+        revision_id: rev?.revision_id ?? null,
+        version: rev?.rev_num ?? null,
+        restored_from: input.version_id,
+      },
+    };
+  } finally {
+    await releaseDocLock(env, canonical, lockOwner);
+  }
 }

@@ -15,17 +15,19 @@
 import type { Env } from "../types";
 import { normalizePrefix } from "../middleware/path-guard";
 import {
+  acquireDocLock,
   canAccessWikiPath,
   decodeSignedCursor,
   encodeSignedCursor,
+  newImmutableDocId,
   normalizeFolderPrefix,
   normalizeWikiPath,
   principalCursorBinding,
-  stableDocId,
+  releaseDocLock,
   type PrincipalContext,
 } from "../policy/access";
 import { sha256Base64Url } from "../security/crypto-totp";
-import { indexDocumentFromR2 } from "./indexer";
+import { indexDocumentFromR2, purgeDocumentIndex } from "./indexer";
 import { recordActivityEvent, recordRevision } from "./history";
 import type { ServiceResult } from "./catalog";
 
@@ -113,96 +115,118 @@ export async function trashDocument(
     return { ok: false, status: 409, error: "plan_manifest_mismatch", message: "Document changed since preview" };
   }
 
-  const content = await srcObj.text();
-  const contentHash = (await sha256Base64Url(content)).slice(0, 32);
-  const trashId = `trash_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`;
-  const snapshotRef = `_trash/${trashId}.md`;
-
-  // 1. Stage immutable snapshot in private trash store.
-  const staged = await env.WIKI_BUCKET.put(snapshotRef, content, createOnly);
-  if (!staged) return { ok: false, status: 500, error: "snapshot_failed", message: "Failed to stage trash snapshot" };
-  const verified = await env.WIKI_BUCKET.get(snapshotRef);
-  if (!verified || (await sha256Base64Url(await verified.text())).slice(0, 32) !== contentHash) {
-    return { ok: false, status: 500, error: "snapshot_verification_failed", message: "Trash snapshot checksum mismatch" };
+  // R04: Acquire per-document mutation lease before staging snapshot and retiring source.
+  const lockOwner = await acquireDocLock(env, canonical);
+  if (!lockOwner) {
+    return { ok: false, status: 409, error: "document_locked", message: "Concurrent mutation in progress; retry" };
   }
 
-  // 2. Record trash metadata + immediately tombstone catalog & purge FTS/chunks.
-  const existingDoc = await env.SEARCH_DB.prepare("SELECT doc_id, title, revision FROM documents WHERE path = ?")
-    .bind(canonical)
-    .first<{ doc_id: string; title: string; revision: number }>();
-  const docId = existingDoc?.doc_id || (await stableDocId(canonical));
-  const title = existingDoc?.title || (canonical.split("/").pop() || canonical).replace(/\.md$/i, "");
-  const revAtDelete = existingDoc?.revision ?? 1;
-  const safeReason = (input.reason || "").replace(/[\r\n]+/g, " ").slice(0, 240);
+  try {
+    const freshSrc = await env.WIKI_BUCKET.get(`${wikiPrefix}${canonical}`);
+    if (!freshSrc || freshSrc.etag !== srcObj.etag) {
+      return { ok: false, status: 412, error: "conflict", message: "Document modified concurrently; re-read before trashing" };
+    }
 
-  await env.SEARCH_DB.prepare(
-    `INSERT INTO trash_records(
-       trash_id, doc_id, original_path, original_title, deleted_by_actor_id, deleted_by_label,
-       deleted_at, retention_until, reason, revision_at_delete, source_etag, content_hash,
-       snapshot_ref, policy_class, state, updated_at
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'shared', 'trashed', ?)`,
-  )
-    .bind(
-      trashId,
-      docId,
-      canonical,
-      title,
-      principal.actor,
-      (principal.label || principal.actor).slice(0, 80),
-      now,
-      retentionUntil,
-      safeReason,
-      revAtDelete,
-      srcObj.etag,
-      contentHash,
-      snapshotRef,
-      now,
+    const content = await freshSrc.text();
+    const contentHash = (await sha256Base64Url(content)).slice(0, 32);
+    const trashId = `trash_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`;
+    const snapshotRef = `_trash/${trashId}.md`;
+
+    // 1. Stage immutable snapshot in private trash store.
+    const staged = await env.WIKI_BUCKET.put(snapshotRef, content, createOnly);
+    if (!staged) return { ok: false, status: 500, error: "snapshot_failed", message: "Failed to stage trash snapshot" };
+    const verified = await env.WIKI_BUCKET.get(snapshotRef);
+    if (!verified || (await sha256Base64Url(await verified.text())).slice(0, 32) !== contentHash) {
+      return { ok: false, status: 500, error: "snapshot_verification_failed", message: "Trash snapshot checksum mismatch" };
+    }
+
+    // 2. Verify source is still unchanged before committing tombstone & retiring (R04).
+    const recheck = await env.WIKI_BUCKET.get(`${wikiPrefix}${canonical}`);
+    if (!recheck || recheck.etag !== srcObj.etag) {
+      return {
+        ok: false,
+        status: 409,
+        error: "source_modified_concurrently",
+        message: "Source changed concurrently; original retained safely",
+      };
+    }
+
+    // 3. Record trash metadata + immediately tombstone catalog & purge FTS/chunks/vectors.
+    const existingDoc = await env.SEARCH_DB.prepare(
+      "SELECT doc_id, title, revision FROM documents WHERE path = ? AND state = 'active' LIMIT 1",
     )
-    .run();
+      .bind(canonical)
+      .first<{ doc_id: string; title: string; revision: number }>();
+    const docId = existingDoc?.doc_id || newImmutableDocId();
+    const title = existingDoc?.title || (canonical.split("/").pop() || canonical).replace(/\.md$/i, "");
+    const revAtDelete = existingDoc?.revision ?? 1;
+    const safeReason = (input.reason || "").replace(/[\r\n]+/g, " ").slice(0, 240);
 
-  await env.SEARCH_DB.prepare("DELETE FROM document_fts WHERE doc_id = ?").bind(docId).run();
-  await env.SEARCH_DB.prepare("DELETE FROM chunks WHERE doc_id = ?").bind(docId).run();
-  if (existingDoc) {
     await env.SEARCH_DB.prepare(
-      "UPDATE documents SET state = 'trashed', index_state = 'ready', updated_at = ? WHERE doc_id = ?",
+      `INSERT INTO trash_records(
+         trash_id, doc_id, original_path, original_title, deleted_by_actor_id, deleted_by_label,
+         deleted_at, retention_until, reason, revision_at_delete, source_etag, content_hash,
+         snapshot_ref, policy_class, state, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'shared', 'trashed', ?)`,
     )
-      .bind(now, docId)
+      .bind(
+        trashId,
+        docId,
+        canonical,
+        title,
+        principal.actor,
+        (principal.label || principal.actor).slice(0, 80),
+        now,
+        retentionUntil,
+        safeReason,
+        revAtDelete,
+        srcObj.etag,
+        contentHash,
+        snapshotRef,
+        now,
+      )
       .run();
-  }
-  await env.SEARCH_DB.prepare("UPDATE action_plans SET consumed_at = ? WHERE plan_id = ?").bind(now, plan.plan_id).run();
 
-  await recordActivityEvent(env, {
-    docId,
-    path: canonical,
-    actorType: principal.role,
-    actorId: principal.actor,
-    actorLabel: principal.label || principal.actor,
-    channel: input.channel || "mcp",
-    action: "trash",
-    versionNum: revAtDelete,
-    summary: safeReason || "Moved to trash",
-  });
+    await purgeDocumentIndex(env, docId);
+    if (existingDoc) {
+      await env.SEARCH_DB.prepare(
+        "UPDATE documents SET state = 'trashed', index_state = 'ready', updated_at = ? WHERE doc_id = ?",
+      )
+        .bind(now, docId)
+        .run();
+    }
+    await env.SEARCH_DB.prepare("UPDATE action_plans SET consumed_at = ? WHERE plan_id = ?").bind(now, plan.plan_id).run();
 
-  // 3. Retire source R2 object only after verifying ETag is still unchanged.
-  const recheck = await env.WIKI_BUCKET.get(`${wikiPrefix}${canonical}`);
-  let sourceRetired = false;
-  if (recheck && recheck.etag === srcObj.etag) {
+    await recordActivityEvent(env, {
+      docId,
+      path: canonical,
+      actorType: principal.role,
+      actorId: principal.actor,
+      actorLabel: principal.label || principal.actor,
+      channel: input.channel || "mcp",
+      action: "trash",
+      versionNum: revAtDelete,
+      summary: safeReason || "Moved to trash",
+    });
+
+    // 4. Retire source R2 object under exclusive lease.
     await env.WIKI_BUCKET.delete(`${wikiPrefix}${canonical}`);
-    sourceRetired = true;
-  }
 
-  return {
-    ok: true,
-    data: {
+    return {
       ok: true,
-      trash_id: trashId,
-      doc_id: docId,
-      original_path: canonical,
-      retention_until: new Date(retentionUntil).toISOString(),
-      source_retired: sourceRetired,
-      state: "trashed",
-    },
-  };
+      data: {
+        ok: true,
+        trash_id: trashId,
+        doc_id: docId,
+        original_path: canonical,
+        retention_until: new Date(retentionUntil).toISOString(),
+        source_retired: true,
+        state: "trashed",
+      },
+    };
+  } finally {
+    await releaseDocLock(env, canonical, lockOwner);
+  }
 }
 
 export async function listTrash(
@@ -384,52 +408,61 @@ export async function restoreTrash(
     return { ok: false, status: 500, error: "snapshot_corrupted", message: "Trash snapshot integrity check failed" };
   }
 
-  const restoredObj = await env.WIKI_BUCKET.put(`${wikiPrefix}${targetPath}`, content, createOnly);
-  if (!restoredObj) {
-    return { ok: false, status: 409, error: "destination_exists", message: "Target created concurrently" };
+  const lockOwner = await acquireDocLock(env, targetPath);
+  if (!lockOwner) {
+    return { ok: false, status: 409, error: "document_locked", message: "Concurrent mutation in progress; retry" };
   }
 
-  await env.SEARCH_DB.prepare("UPDATE action_plans SET consumed_at = ? WHERE plan_id = ?").bind(now, plan.plan_id).run();
-  await env.SEARCH_DB.prepare(
-    "UPDATE trash_records SET state = 'restored', restored_path = ?, updated_at = ? WHERE trash_id = ?",
-  )
-    .bind(targetPath, now, record.trash_id)
-    .run();
+  try {
+    const restoredObj = await env.WIKI_BUCKET.put(`${wikiPrefix}${targetPath}`, content, createOnly);
+    if (!restoredObj) {
+      return { ok: false, status: 409, error: "destination_exists", message: "Target created concurrently" };
+    }
 
-  await env.SEARCH_DB.prepare(
-    "UPDATE documents SET path = ?, state = 'active', etag = ?, index_state = 'pending', updated_at = ? WHERE doc_id = ?",
-  )
-    .bind(targetPath, restoredObj.etag, now, record.doc_id)
-    .run();
+    await env.SEARCH_DB.prepare("UPDATE action_plans SET consumed_at = ? WHERE plan_id = ?").bind(now, plan.plan_id).run();
+    await env.SEARCH_DB.prepare(
+      "UPDATE trash_records SET state = 'restored', restored_path = ?, updated_at = ? WHERE trash_id = ?",
+    )
+      .bind(targetPath, now, record.trash_id)
+      .run();
 
-  const rev = await recordRevision(env, {
-    relativePath: targetPath,
-    content,
-    etag: restoredObj.etag,
-    actorType: principal.role,
-    actorId: principal.actor,
-    actorLabel: principal.label || principal.actor,
-    channel: input.channel || "mcp",
-    action: "restore",
-    summary: `Restored from trash (${record.trash_id})`,
-    docIdOverride: record.doc_id,
-  });
+    await env.SEARCH_DB.prepare(
+      "UPDATE documents SET path = ?, state = 'active', etag = ?, index_state = 'pending', updated_at = ? WHERE doc_id = ?",
+    )
+      .bind(targetPath, restoredObj.etag, now, record.doc_id)
+      .run();
 
-  await indexDocumentFromR2(env, targetPath).catch(() => {});
-
-  return {
-    ok: true,
-    data: {
-      ok: true,
-      trash_id: record.trash_id,
-      doc_id: record.doc_id,
-      path: targetPath,
+    const rev = await recordRevision(env, {
+      relativePath: targetPath,
+      content,
       etag: restoredObj.etag,
-      revision_id: rev?.revision_id ?? null,
-      version: rev?.rev_num ?? null,
-      state: "restored",
-    },
-  };
+      actorType: principal.role,
+      actorId: principal.actor,
+      actorLabel: principal.label || principal.actor,
+      channel: input.channel || "mcp",
+      action: "restore",
+      summary: `Restored from trash (${record.trash_id})`,
+      docIdOverride: record.doc_id,
+    });
+
+    await indexDocumentFromR2(env, targetPath, undefined, record.doc_id).catch(() => {});
+
+    return {
+      ok: true,
+      data: {
+        ok: true,
+        trash_id: record.trash_id,
+        doc_id: record.doc_id,
+        path: targetPath,
+        etag: restoredObj.etag,
+        revision_id: rev?.revision_id ?? null,
+        version: rev?.rev_num ?? null,
+        state: "restored",
+      },
+    };
+  } finally {
+    await releaseDocLock(env, targetPath, lockOwner);
+  }
 }
 
 export async function listActivity(

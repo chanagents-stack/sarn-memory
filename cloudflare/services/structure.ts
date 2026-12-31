@@ -14,14 +14,17 @@
 import type { Env } from "../types";
 import { normalizePrefix } from "../middleware/path-guard";
 import {
+  acquireDocLock,
   canAccessWikiPath,
+  newImmutableDocId,
   normalizeFolderPrefix,
   normalizeWikiPath,
-  stableDocId,
+  releaseDocLock,
+  resolveActiveDocId,
   type PrincipalContext,
 } from "../policy/access";
 import { sha256Base64Url } from "../security/crypto-totp";
-import { indexDocumentFromR2 } from "./indexer";
+import { indexDocumentFromR2, purgeDocumentIndex } from "./indexer";
 import { recordRevision } from "./history";
 import type { ServiceResult } from "./catalog";
 
@@ -36,16 +39,23 @@ function stripMd(path: string): string {
 /**
  * Replaces wikilinks referencing `oldPath` with `newPath` while preserving
  * fenced code blocks and inline code spans untouched.
+ *
+ * R07: Bare basename links (e.g. `[[Runbook]]`) are ONLY rewritten when
+ * `allowBareBasename` is explicitly true (basename is unique across the active
+ * wiki catalog). Ambiguous bare links are left untouched and counted in `ambiguous`.
  */
 export function rewriteMarkdownWikilinks(
   markdown: string,
   oldRelativePath: string,
   newRelativePath: string,
-): { updated: string; count: number } {
+  options: { allowBareBasename?: boolean } = {},
+): { updated: string; count: number; ambiguous: number } {
+  const allowBare = options.allowBareBasename === true;
   const oldStem = stripMd(oldRelativePath);
   const oldBase = oldStem.split("/").pop() || oldStem;
   const newStem = stripMd(newRelativePath);
   let count = 0;
+  let ambiguous = 0;
 
   // Split around fenced code blocks (``` or ~~~) and inline code (`...`)
   const parts = markdown.split(/(```[\s\S]*?```|~~~[\s\S]*?~~~|`[^`\n]*`)/g);
@@ -58,15 +68,25 @@ export function rewriteMarkdownWikilinks(
       const rawTarget = sepMatch[1].trim();
       const suffix = sepMatch[2] || "";
       const normTarget = rawTarget.replace(/^(?:wiki\/|\.\/)/, "").replace(/\.md$/i, "");
-      if (normTarget.toLowerCase() === oldStem.toLowerCase() || normTarget.toLowerCase() === oldBase.toLowerCase()) {
+      const isExplicit = normTarget.toLowerCase() === oldStem.toLowerCase();
+      const isBare = !normTarget.includes("/") && normTarget.toLowerCase() === oldBase.toLowerCase();
+      if (isExplicit) {
         count++;
         return `[[${newStem}${suffix}]]`;
+      }
+      if (isBare) {
+        if (allowBare) {
+          count++;
+          return `[[${newStem}${suffix}]]`;
+        }
+        ambiguous++;
+        return full;
       }
       return full;
     });
   });
 
-  return { updated: rebuilt.join(""), count };
+  return { updated: rebuilt.join(""), count, ambiguous };
 }
 
 export async function mkdirFolder(
@@ -124,28 +144,60 @@ export async function mkdirFolder(
   return { ok: true, data: { prefix: normalized, created: true } };
 }
 
+async function isBasenameUnique(env: Env, sourcePath: string): Promise<boolean> {
+  if (!env.SEARCH_DB) return false;
+  const baseFilename = (sourcePath.split("/").pop() || sourcePath).toLowerCase();
+  const suffixWithSlash = "/" + baseFilename;
+  const row = await env.SEARCH_DB.prepare(
+    `SELECT COUNT(*) AS cnt FROM documents
+     WHERE state = 'active'
+       AND (LOWER(path) = ? OR (LENGTH(path) >= ? AND LOWER(SUBSTR(path, -?)) = ?))`,
+  )
+    .bind(baseFilename, suffixWithSlash.length, suffixWithSlash.length, suffixWithSlash)
+    .first<{ cnt: number }>();
+  return (row?.cnt ?? 0) <= 1;
+}
+
 async function findBacklinkDocs(
   env: Env,
   principal: PrincipalContext,
   sourcePath: string,
-): Promise<string[]> {
-  if (!env.SEARCH_DB) return [];
+): Promise<{ writable: string[]; unwritableCount: number }> {
+  if (!env.SEARCH_DB) return { writable: [], unwritableCount: 0 };
   const stem = stripMd(sourcePath).toLowerCase();
   const base = (stem.split("/").pop() || stem).toLowerCase();
-  const rows = await env.SEARCH_DB.prepare(
-    `SELECT DISTINCT d.path
-     FROM chunks c
-     JOIN documents d ON d.doc_id = c.doc_id
-     WHERE c.state = 'active' AND d.state = 'active' AND d.path != ?
-       AND (INSTR(LOWER(c.text), ?) > 0 OR INSTR(LOWER(c.text), ?) > 0)
-     LIMIT 50`,
-  )
-    .bind(sourcePath, `[[${stem}`, `[[${base}`)
-    .all<{ path: string }>();
+  const writable: string[] = [];
+  let unwritableCount = 0;
+  let offset = 0;
+  const pageSize = 100;
 
-  return rows.results
-    .map((r) => r.path)
-    .filter((p) => canAccessWikiPath(principal, p, "write"));
+  // R07: Paginate across full active catalog rather than capping at LIMIT 50.
+  while (true) {
+    const rows = await env.SEARCH_DB.prepare(
+      `SELECT DISTINCT d.path
+       FROM chunks c
+       JOIN documents d ON d.doc_id = c.doc_id
+       WHERE c.state = 'active' AND d.state = 'active' AND d.path != ?
+         AND (INSTR(LOWER(c.text), ?) > 0 OR INSTR(LOWER(c.text), ?) > 0)
+       ORDER BY d.path ASC
+       LIMIT ? OFFSET ?`,
+    )
+      .bind(sourcePath, `[[${stem}`, `[[${base}`, pageSize, offset)
+      .all<{ path: string }>();
+
+    for (const r of rows.results) {
+      if (canAccessWikiPath(principal, r.path, "write")) {
+        writable.push(r.path);
+      } else {
+        unwritableCount++;
+      }
+    }
+    if (rows.results.length < pageSize) break;
+    offset += pageSize;
+    if (offset >= 2000) break;
+  }
+
+  return { writable, unwritableCount };
 }
 
 export async function moveDocument(
@@ -193,7 +245,9 @@ export async function moveDocument(
     return { ok: false, status: 409, error: "destination_exists", message: "Destination already exists; overwrite is disabled" };
   }
 
-  const backlinks = await findBacklinkDocs(env, principal, src);
+  const backlinkScan = await findBacklinkDocs(env, principal, src);
+  const backlinks = backlinkScan.writable;
+  const allowBareBasename = await isBasenameUnique(env, src);
   const dryRun = input.dry_run !== false;
   const now = Date.now();
   const actionKind = input.action || "move";
@@ -208,7 +262,7 @@ export async function moveDocument(
       .bind(
         planId,
         principal.actor,
-        JSON.stringify({ src, dst, etag: srcObj.etag, backlinks }),
+        JSON.stringify({ src, dst, etag: srcObj.etag, backlinks, allowBareBasename }),
         expiresAt,
         now,
       )
@@ -224,6 +278,8 @@ export async function moveDocument(
         destination_path: dst,
         source_etag: srcObj.etag,
         affected_backlinks: backlinks,
+        unwritable_backlinks_count: backlinkScan.unwritableCount,
+        bare_basename_ambiguous: !allowBareBasename,
       },
     };
   }
@@ -246,99 +302,144 @@ export async function moveDocument(
     return { ok: false, status: 409, error: "plan_manifest_mismatch", message: "Source changed since preview" };
   }
 
-  const srcBytes = await srcObj.text();
-  const srcHash = (await sha256Base64Url(srcBytes)).slice(0, 32);
-
-  // Step 1: Conditional copy to destination (never overwrite).
-  const copied = await env.WIKI_BUCKET.put(`${wikiPrefix}${dst}`, srcBytes, createOnly);
-  if (!copied) {
-    return { ok: false, status: 409, error: "destination_exists", message: "Destination created concurrently" };
+  // R04: Acquire per-document mutation leases on both source and destination.
+  const [firstPath, secondPath] = src < dst ? [src, dst] : [dst, src];
+  const lock1 = await acquireDocLock(env, firstPath);
+  if (!lock1) {
+    return { ok: false, status: 409, error: "document_locked", message: "Concurrent mutation in progress; retry" };
+  }
+  const lock2 = await acquireDocLock(env, secondPath);
+  if (!lock2) {
+    await releaseDocLock(env, firstPath, lock1);
+    return { ok: false, status: 409, error: "document_locked", message: "Concurrent mutation in progress; retry" };
   }
 
-  // Step 2: Verify destination bytes match source checksum.
-  const verifyDst = await env.WIKI_BUCKET.get(`${wikiPrefix}${dst}`);
-  if (!verifyDst || (await sha256Base64Url(await verifyDst.text())).slice(0, 32) !== srcHash) {
-    return { ok: false, status: 500, error: "copy_verification_failed", message: "Destination checksum verification failed; source retained" };
-  }
+  try {
+    const freshSrc = await env.WIKI_BUCKET.get(`${wikiPrefix}${src}`);
+    if (!freshSrc || freshSrc.etag !== srcObj.etag) {
+      return { ok: false, status: 412, error: "conflict", message: "Source changed before move execution" };
+    }
+    const srcBytes = await freshSrc.text();
+    const srcHash = (await sha256Base64Url(srcBytes)).slice(0, 32);
 
-  // Step 3: Commit stable doc_id -> new canonical path in D1 (preserving revision chain!).
-  const existingDoc = await env.SEARCH_DB.prepare("SELECT doc_id, revision FROM documents WHERE path = ?")
-    .bind(src)
-    .first<{ doc_id: string; revision: number }>();
-  const docId = existingDoc?.doc_id || (await stableDocId(src));
-  const nextRev = (existingDoc?.revision ?? 0) + 1;
+    // Step 1: Conditional copy to destination (never overwrite).
+    const copied = await env.WIKI_BUCKET.put(`${wikiPrefix}${dst}`, srcBytes, createOnly);
+    if (!copied) {
+      return { ok: false, status: 409, error: "destination_exists", message: "Destination created concurrently" };
+    }
 
-  if (existingDoc) {
-    await env.SEARCH_DB.prepare(
-      `UPDATE documents
-       SET path = ?, etag = ?, revision = ?, index_state = 'pending',
-           updated_at = ?, updated_by_actor_id = ?, updated_by_label = ?
-       WHERE doc_id = ?`,
+    // Step 2: Verify destination bytes match source checksum.
+    const verifyDst = await env.WIKI_BUCKET.get(`${wikiPrefix}${dst}`);
+    if (!verifyDst || (await sha256Base64Url(await verifyDst.text())).slice(0, 32) !== srcHash) {
+      return { ok: false, status: 500, error: "copy_verification_failed", message: "Destination checksum verification failed; source retained" };
+    }
+
+    // Step 3: Verify source is still unchanged before retiring & committing canonical mapping (R04).
+    const checkSrc = await env.WIKI_BUCKET.get(`${wikiPrefix}${src}`);
+    if (!checkSrc || checkSrc.etag !== srcObj.etag) {
+      return {
+        ok: false,
+        status: 409,
+        error: "source_modified_concurrently",
+        message: "Source changed concurrently; original retained safely",
+      };
+    }
+
+    // Step 4: Commit immutable doc_id -> new canonical path in D1 (R03).
+    const existingDoc = await env.SEARCH_DB.prepare(
+      "SELECT doc_id, revision FROM documents WHERE path = ? AND state = 'active' LIMIT 1",
     )
-      .bind(dst, copied.etag, nextRev, now, principal.actor, principal.label || principal.actor, docId)
-      .run();
-  }
+      .bind(src)
+      .first<{ doc_id: string; revision: number }>();
+    const docId = existingDoc?.doc_id || newImmutableDocId();
+    const nextRev = (existingDoc?.revision ?? 0) + 1;
 
-  await env.SEARCH_DB.prepare("UPDATE action_plans SET consumed_at = ? WHERE plan_id = ?").bind(now, plan.plan_id).run();
+    if (existingDoc) {
+      await env.SEARCH_DB.prepare(
+        `UPDATE documents
+         SET path = ?, etag = ?, revision = ?, index_state = 'pending',
+             updated_at = ?, updated_by_actor_id = ?, updated_by_label = ?
+         WHERE doc_id = ?`,
+      )
+        .bind(dst, copied.etag, nextRev, now, principal.actor, principal.label || principal.actor, docId)
+        .run();
+    }
 
-  // Step 4: Record revision preserving doc_id.
-  await recordRevision(env, {
-    relativePath: dst,
-    content: srcBytes,
-    etag: copied.etag,
-    parentEtag: srcObj.etag,
-    actorType: principal.role,
-    actorId: principal.actor,
-    actorLabel: principal.label || principal.actor,
-    channel: input.channel || "mcp",
-    action: actionKind,
-    summary: `${actionKind === "rename" ? "Renamed" : "Moved"} from ${src} to ${dst}`,
-    docIdOverride: docId,
-  });
+    await env.SEARCH_DB.prepare("UPDATE action_plans SET consumed_at = ? WHERE plan_id = ?").bind(now, plan.plan_id).run();
 
-  // Step 5: Update permitted backlinks with Markdown-aware parser + conditional PUT.
-  const updatedBacklinks: string[] = [];
-  for (const blPath of backlinks) {
-    const blObj = await env.WIKI_BUCKET.get(`${wikiPrefix}${blPath}`);
-    if (!blObj) continue;
-    const blText = await blObj.text();
-    const rewritten = rewriteMarkdownWikilinks(blText, src, dst);
-    if (rewritten.count > 0) {
-      const savedBl = await env.WIKI_BUCKET.put(`${wikiPrefix}${blPath}`, rewritten.updated, {
-        onlyIf: { etagMatches: blObj.etag },
-      });
-      if (savedBl) {
-        updatedBacklinks.push(blPath);
-        await indexDocumentFromR2(env, blPath).catch(() => {});
+    // Step 5: Record revision preserving immutable doc_id.
+    await recordRevision(env, {
+      relativePath: dst,
+      content: srcBytes,
+      etag: copied.etag,
+      parentEtag: srcObj.etag,
+      actorType: principal.role,
+      actorId: principal.actor,
+      actorLabel: principal.label || principal.actor,
+      channel: input.channel || "mcp",
+      action: actionKind,
+      summary: `${actionKind === "rename" ? "Renamed" : "Moved"} from ${src} to ${dst}`,
+      docIdOverride: docId,
+    });
+
+    // Step 6: Update permitted backlinks with ambiguity-aware Markdown parser + conditional PUT + history (R07).
+    const updatedBacklinks: string[] = [];
+    const ambiguousBacklinks: string[] = [];
+    for (const blPath of backlinks) {
+      const blObj = await env.WIKI_BUCKET.get(`${wikiPrefix}${blPath}`);
+      if (!blObj) continue;
+      const blText = await blObj.text();
+      const rewritten = rewriteMarkdownWikilinks(blText, src, dst, { allowBareBasename });
+      if (rewritten.ambiguous > 0) ambiguousBacklinks.push(blPath);
+      if (rewritten.count > 0) {
+        const savedBl = await env.WIKI_BUCKET.put(`${wikiPrefix}${blPath}`, rewritten.updated, {
+          onlyIf: { etagMatches: blObj.etag },
+        });
+        if (savedBl) {
+          updatedBacklinks.push(blPath);
+          const blDocId = await resolveActiveDocId(env, blPath);
+          await recordRevision(env, {
+            relativePath: blPath,
+            content: rewritten.updated,
+            etag: savedBl.etag,
+            parentEtag: blObj.etag,
+            actorType: principal.role,
+            actorId: principal.actor,
+            actorLabel: principal.label || principal.actor,
+            channel: input.channel || "mcp",
+            action: "update",
+            summary: `Updated wikilink from ${src} to ${dst}`,
+            docIdOverride: blDocId ?? undefined,
+          });
+          await indexDocumentFromR2(env, blPath, undefined, blDocId ?? undefined).catch(() => {});
+        }
       }
     }
-  }
 
-  // Step 6: Verify source is still unchanged before retiring it.
-  const checkSrc = await env.WIKI_BUCKET.get(`${wikiPrefix}${src}`);
-  let sourceRetired = false;
-  if (checkSrc && checkSrc.etag === srcObj.etag) {
+    // Step 7: Retire source R2 object under exclusive lease after verification.
     await env.WIKI_BUCKET.delete(`${wikiPrefix}${src}`);
-    sourceRetired = true;
-  }
 
-  // Step 7: Re-index destination (and purge any stale FTS entries under old path).
-  await env.SEARCH_DB.prepare("DELETE FROM document_fts WHERE doc_id = ?").bind(docId).run();
-  await env.SEARCH_DB.prepare("DELETE FROM chunks WHERE doc_id = ?").bind(docId).run();
-  await indexDocumentFromR2(env, dst).catch(() => {});
+    // Step 8: Re-index destination using explicit immutable docId (R03: no UNIQUE constraint failure).
+    await purgeDocumentIndex(env, docId);
+    await indexDocumentFromR2(env, dst, undefined, docId);
 
-  return {
-    ok: true,
-    data: {
+    return {
       ok: true,
-      doc_id: docId,
-      previous_path: src,
-      path: dst,
-      etag: copied.etag,
-      source_retired: sourceRetired,
-      updated_backlinks: updatedBacklinks,
-    },
-  };
+      data: {
+        ok: true,
+        doc_id: docId,
+        previous_path: src,
+        path: dst,
+        etag: copied.etag,
+        source_retired: true,
+        updated_backlinks: updatedBacklinks,
+        ambiguous_backlinks: ambiguousBacklinks,
+      },
+    };
+  } finally {
+    await releaseDocLock(env, secondPath, lock2);
+    await releaseDocLock(env, firstPath, lock1);
+  }
 }
 
 export async function renameDocument(

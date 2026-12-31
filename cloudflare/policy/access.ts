@@ -167,8 +167,85 @@ export function canAccessWikiPath(
   return true;
 }
 
-export async function stableDocId(relativePath: string): Promise<string> {
-  return (await sha256Base64Url(`doc:${relativePath}`)).slice(0, 32);
+/**
+ * Generates a truly immutable opaque document ID (NEVER derived from path).
+ */
+export function newImmutableDocId(): string {
+  return `doc_${crypto.randomUUID().replace(/-/g, "")}`;
+}
+
+/**
+ * Resolves the active immutable doc_id for a canonical wiki path, or null if absent.
+ */
+export async function resolveActiveDocId(env: Env, relativePath: string): Promise<string | null> {
+  if (!env.SEARCH_DB) return null;
+  const row = await env.SEARCH_DB.prepare(
+    "SELECT doc_id FROM documents WHERE path = ? AND state = 'active' LIMIT 1",
+  )
+    .bind(relativePath)
+    .first<{ doc_id: string }>();
+  return row?.doc_id ?? null;
+}
+
+/**
+ * Acquires a short-lived exclusive mutation lease for a canonical wiki path
+ * (R04 serialization across write, move, restore, and trash).
+ */
+export async function acquireDocLock(
+  env: Env,
+  relativePath: string,
+  leaseMs = 15_000,
+): Promise<string | null> {
+  if (!env.SEARCH_DB) return "no-search-db";
+  const now = Date.now();
+  const ownerId = `lock_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`;
+  try {
+    await env.SEARCH_DB.prepare("DELETE FROM doc_locks WHERE path = ? AND lease_until <= ?")
+      .bind(relativePath, now)
+      .run();
+    const res = await env.SEARCH_DB.prepare(
+      "INSERT OR IGNORE INTO doc_locks(path, owner_id, lease_until) VALUES (?, ?, ?)",
+    )
+      .bind(relativePath, ownerId, now + leaseMs)
+      .run();
+    return res.meta.changes ? ownerId : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function releaseDocLock(env: Env, relativePath: string, ownerId: string | null): Promise<void> {
+  if (!env.SEARCH_DB || !ownerId || ownerId === "no-search-db") return;
+  try {
+    await env.SEARCH_DB.prepare("DELETE FROM doc_locks WHERE path = ? AND owner_id = ?")
+      .bind(relativePath, ownerId)
+      .run();
+  } catch {
+    // lease expires automatically
+  }
+}
+
+/**
+ * Checks whether a path is currently tombstoned in trash (R04 read gate).
+ */
+export async function isPathTrashed(env: Env, relativePath: string): Promise<boolean> {
+  if (!env.SEARCH_DB) return false;
+  try {
+    const active = await env.SEARCH_DB.prepare(
+      "SELECT doc_id FROM documents WHERE path = ? AND state = 'active' LIMIT 1",
+    )
+      .bind(relativePath)
+      .first();
+    if (active) return false;
+    const trashed = await env.SEARCH_DB.prepare(
+      "SELECT trash_id FROM trash_records WHERE original_path = ? AND state = 'trashed' LIMIT 1",
+    )
+      .bind(relativePath)
+      .first();
+    return Boolean(trashed);
+  } catch {
+    return false;
+  }
 }
 
 function cursorSecret(env: Env): string {

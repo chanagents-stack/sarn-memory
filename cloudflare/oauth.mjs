@@ -114,31 +114,40 @@ async function authorize(req, env) {
     !/^[!-~]+$/.test(key) || data.has("agent")
   )
     return error(400);
-  if (!key.startsWith("sarn_v1_")) return error(401, "Managed read key required");
+  const allowEdit = env.OAUTH_ALLOW_EDIT === "true";
+  const requestedPerm = data.get("permission");
+  const allowedPerms = allowEdit ? ["read", "edit"] : ["read"];
+  if (!key.startsWith("sarn_v1_")) return error(401, "Managed key required");
   const who = await authenticateRequest(identity(key), env);
   if (
     !who.ok ||
     who.role !== "agent" ||
-    who.scope !== "read" ||
-    who.scope !== data.get("permission")
+    !allowedPerms.includes(who.scope) ||
+    who.scope !== requestedPerm
   )
     return error(
       who.ok ? 403 : who.status,
-      "Use a dedicated managed read key. Check its expiry or revocation and retry.",
+      "Use a dedicated managed key matching the consented permission. Check its expiry or revocation and retry.",
     );
+  const grantCaps =
+    who.scope === "edit"
+      ? ["document.read", "document.discover", "document.write"]
+      : ["document.read", "document.discover"];
   const grant = await auth.completeAuthorization({
     request: a,
     userId: await sha256Base64Url(JSON.stringify([who.actor, key])),
     scope: a.scope,
-    metadata: { permission: who.scope },
-    props: { key, actor: who.actor, permission: who.scope, until: Date.now() + 604800000 },
+    metadata: { permission: who.scope, grantCaps },
+    props: { key, actor: who.actor, permission: who.scope, grantCaps, until: Date.now() + 604800000 },
   });
   return redirect(grant.redirectTo);
 }
 // Only the provider's encrypted grant props carry the Agent Key. Never use
 // a session cookie, client-supplied identity or client metadata as an agent.
 async function checkGrant({ key, actor, permission, until }, env) {
-  if (!key?.startsWith("sarn_v1_") || !actor || permission !== "read" || !(until > Date.now())) return 401;
+  const allowEdit = env.OAUTH_ALLOW_EDIT === "true";
+  const permOk = permission === "read" || (allowEdit && permission === "edit");
+  if (!key?.startsWith("sarn_v1_") || !actor || !permOk || !(until > Date.now())) return 401;
   const who = await authenticateRequest(identity(key, actor), env);
   if (!who.ok) return [429, 503].includes(who.status) ? who.status : 401;
   return who.role === "agent" && who.actor === actor && who.scope === permission ? 200 : 401;
@@ -195,12 +204,24 @@ const provider = new OAuthProvider({
       const forward = new Request(id.url, req);
       forward.headers.delete("Cookie");
       for (const [k, v] of id.headers) forward.headers.set(k, v);
+      const grantCaps = Array.isArray(ctx.props.grantCaps)
+        ? ctx.props.grantCaps
+        : ctx.props.permission === "edit"
+          ? ["document.read", "document.discover", "document.write"]
+          : ["document.read", "document.discover"];
+      forward.headers.set("X-Sarn-OAuth-Grant-Caps", grantCaps.join(","));
       return worker.fetch(forward, env, ctx);
     },
   },
 });
 const router = {
   async fetch(req, env, ctx) {
+    // Strip any client-supplied internal OAuth grant header before routing.
+    if (req.headers.has("X-Sarn-OAuth-Grant-Caps")) {
+      const cleaned = new Headers(req.headers);
+      cleaned.delete("X-Sarn-OAuth-Grant-Caps");
+      req = new Request(req, { headers: cleaned });
+    }
     const u = new URL(req.url);
     if (
       !u.pathname.startsWith("/oauth/") &&
@@ -295,5 +316,10 @@ export default {
       }
     }
     return res;
+  },
+  async scheduled(event, env, ctx) {
+    if (typeof worker.scheduled === "function") {
+      await worker.scheduled(event, env, ctx);
+    }
   },
 };

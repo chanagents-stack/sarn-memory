@@ -1,22 +1,35 @@
 /**
- * SARN — Durable Outbox, Incremental FTS Indexer & Bounded R2 Reconciliation (M2)
+ * SARN — Durable Outbox, Incremental FTS + Vector Indexer & Bounded R2 Reconciliation (M2 + R03/R05)
  *
  * Design invariants:
  * - R2 is the sole source of truth. A committed R2 write NEVER fails if D1/outbox
  *   fails; instead it returns index_state="pending" for reconciliation repair.
- * - Outbox processing is idempotent, lease-protected, retry-capped, and guards
- *   against stale/out-of-order events overwriting newer revisions.
- * - Reconciliation is always bounded by cursor checkpoint + maxDocuments budget.
+ * - `doc_id` is an immutable opaque UUID persisted on creation and resolved by
+ *   active canonical `path` (NEVER re-derived by hashing `path`).
+ * - When `SEARCH_VECTOR=true` and `WIKI_VECTORIZE` is bound, chunks are embedded
+ *   through the active EmbeddingProvider and upserted/purged in Vectorize under
+ *   the pinned `generation`.
+ * - Reconciliation is bounded by cursor checkpoint + maxDocuments budget and
+ *   never resurrects trashed tombstones.
  */
 
 import type { Env } from "../types";
 import { normalizePrefix } from "../middleware/path-guard";
-import { isIndexableWikiPath, normalizeFolderPrefix, stableDocId } from "../policy/access";
+import {
+  isFeatureEnabled,
+  isIndexableWikiPath,
+  isPathTrashed,
+  newImmutableDocId,
+  normalizeFolderPrefix,
+  resolveActiveDocId,
+} from "../policy/access";
 import { sha256Base64Url } from "../security/crypto-totp";
-import { chunkMarkdownDocument } from "./markdown";
+import { CHUNKER_VERSION, chunkMarkdownDocument } from "./markdown";
+import { resolveActiveEmbeddingProvider } from "./embedding";
 
 const LEASE_MS = 30_000;
 const MAX_OUTBOX_ATTEMPTS = 5;
+const EMBED_BATCH_SIZE = 32;
 
 export interface WriteIndexHookInput {
   relativePath: string;
@@ -24,6 +37,7 @@ export interface WriteIndexHookInput {
   etag: string | null;
   actorId: string;
   actorLabel?: string;
+  docIdOverride?: string;
 }
 
 export interface WriteIndexHookResult {
@@ -60,18 +74,20 @@ export async function recordWriteAndEnqueue(
 
   try {
     const now = Date.now();
-    const docId = await stableDocId(input.relativePath);
+    const existing = input.docIdOverride
+      ? await env.SEARCH_DB.prepare("SELECT doc_id, revision FROM documents WHERE doc_id = ?")
+          .bind(input.docIdOverride)
+          .first<{ doc_id: string; revision: number }>()
+      : await env.SEARCH_DB.prepare("SELECT doc_id, revision FROM documents WHERE path = ? AND state = 'active' LIMIT 1")
+          .bind(input.relativePath)
+          .first<{ doc_id: string; revision: number }>();
+
+    const docId = existing?.doc_id || input.docIdOverride || newImmutableDocId();
     const contentHash = (await sha256Base64Url(input.content)).slice(0, 32);
     const sizeBytes = new TextEncoder().encode(input.content).byteLength;
     const defaultTitle = (input.relativePath.split("/").pop() || input.relativePath).replace(/\.md$/i, "");
     const slash = input.relativePath.indexOf("/");
     const category = slash > 0 ? input.relativePath.slice(0, slash) : "";
-
-    const existing = await env.SEARCH_DB.prepare(
-      "SELECT revision FROM documents WHERE doc_id = ?",
-    )
-      .bind(docId)
-      .first<{ revision: number }>();
 
     const nextRevision = (existing?.revision ?? 0) + 1;
     const label = input.actorLabel || input.actorId;
@@ -143,41 +159,72 @@ export async function recordWriteAndEnqueue(
   }
 }
 
-async function purgeDocumentIndex(env: Env, docId: string): Promise<void> {
+export async function purgeDocumentIndex(env: Env, docId: string): Promise<void> {
   if (!env.SEARCH_DB) return;
+  if (env.WIKI_VECTORIZE) {
+    try {
+      const vecRows = await env.SEARCH_DB.prepare(
+        "SELECT vector_id FROM chunks WHERE doc_id = ? AND vector_id IS NOT NULL",
+      )
+        .bind(docId)
+        .all<{ vector_id: string }>();
+      const ids = vecRows.results.map((r) => r.vector_id).filter(Boolean);
+      if (ids.length > 0) {
+        await env.WIKI_VECTORIZE.deleteByIds(ids);
+      }
+    } catch {
+      console.warn("vector_purge_failed");
+    }
+  }
   await env.SEARCH_DB.prepare("DELETE FROM document_fts WHERE doc_id = ?").bind(docId).run();
   await env.SEARCH_DB.prepare("DELETE FROM chunks WHERE doc_id = ?").bind(docId).run();
 }
 
 /**
  * Indexes a single document directly from R2 into SEARCH_DB (documents, chunks,
- * document_fts). Guards against stale revisions overwriting newer state.
+ * document_fts) and optionally embeds + upserts chunk vectors into Vectorize
+ * when SEARCH_VECTOR is enabled. Resolves immutable `doc_id` by active `path`
+ * (or explicitDocId) and guards against stale revisions.
  */
 export async function indexDocumentFromR2(
   env: Env,
   relativePath: string,
   expectedRevision?: number,
-): Promise<{ status: "ready" | "partial" | "deleted" | "skipped_stale" | "skipped_protected"; chunks: number }> {
+  explicitDocId?: string,
+  fetchImpl?: typeof fetch,
+): Promise<{
+  status: "ready" | "partial" | "deleted" | "skipped_stale" | "skipped_protected";
+  doc_id?: string;
+  chunks: number;
+  vectors_upserted: number;
+}> {
   if (!env.SEARCH_DB || !env.WIKI_BUCKET) {
     throw new Error("storage_unavailable");
   }
   if (!isIndexableWikiPath(relativePath)) {
-    return { status: "skipped_protected", chunks: 0 };
+    return { status: "skipped_protected", chunks: 0, vectors_upserted: 0 };
   }
 
   const prefix = normalizePrefix(env);
-  const docId = await stableDocId(relativePath);
   const now = Date.now();
 
-  const currentDoc = await env.SEARCH_DB.prepare(
-    "SELECT revision, indexed_revision, etag, state FROM documents WHERE doc_id = ?",
-  )
-    .bind(docId)
-    .first<{ revision: number; indexed_revision: number; etag: string | null; state: string }>();
+  const currentDoc = explicitDocId
+    ? await env.SEARCH_DB.prepare(
+        "SELECT doc_id, path, revision, indexed_revision, etag, state FROM documents WHERE doc_id = ?",
+      )
+        .bind(explicitDocId)
+        .first<{ doc_id: string; path: string; revision: number; indexed_revision: number; etag: string | null; state: string }>()
+    : await env.SEARCH_DB.prepare(
+        "SELECT doc_id, path, revision, indexed_revision, etag, state FROM documents WHERE path = ? AND state = 'active' LIMIT 1",
+      )
+        .bind(relativePath)
+        .first<{ doc_id: string; path: string; revision: number; indexed_revision: number; etag: string | null; state: string }>();
+
+  const docId = currentDoc?.doc_id || explicitDocId || newImmutableDocId();
 
   // Guard against out-of-order / stale events overwriting a newer revision.
   if (expectedRevision !== undefined && currentDoc && currentDoc.revision > expectedRevision) {
-    return { status: "skipped_stale", chunks: 0 };
+    return { status: "skipped_stale", doc_id: docId, chunks: 0, vectors_upserted: 0 };
   }
 
   const obj = await env.WIKI_BUCKET.get(`${prefix}${relativePath}`);
@@ -190,7 +237,7 @@ export async function indexDocumentFromR2(
         .bind(now, docId)
         .run();
     }
-    return { status: "deleted", chunks: 0 };
+    return { status: "deleted", doc_id: docId, chunks: 0, vectors_upserted: 0 };
   }
 
   const content = await obj.text();
@@ -200,59 +247,13 @@ export async function indexDocumentFromR2(
   const tagsJson = JSON.stringify(parsed.tags);
   const tagsText = parsed.tags.join(" ");
   const targetRevision = currentDoc ? Math.max(currentDoc.revision, expectedRevision ?? currentDoc.revision) : 1;
-  const indexState: "ready" | "partial" = partial ? "partial" : "ready";
+  let indexState: "ready" | "partial" = partial ? "partial" : "ready";
+  let lastError: string | null = null;
 
-  if (currentDoc) {
-    await env.SEARCH_DB.prepare(
-      `UPDATE documents
-       SET path = ?, title = ?, category = ?, tags_json = ?, etag = ?, content_hash = ?,
-           size_bytes = ?, state = 'active', revision = ?, indexed_revision = ?,
-           index_state = ?, last_error = NULL, updated_at = ?
-       WHERE doc_id = ?`,
-    )
-      .bind(
-        relativePath,
-        parsed.title,
-        parsed.category,
-        tagsJson,
-        obj.etag,
-        contentHash,
-        sizeBytes,
-        targetRevision,
-        targetRevision,
-        indexState,
-        now,
-        docId,
-      )
-      .run();
-  } else {
-    await env.SEARCH_DB.prepare(
-      `INSERT INTO documents(
-         doc_id, path, title, category, tags_json, etag, content_hash, size_bytes,
-         modified_at, visibility, state, revision, indexed_revision, index_state,
-         created_at, created_by_actor_id, created_by_label,
-         updated_at, updated_by_actor_id, updated_by_label
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'shared', 'active', 1, 1, ?, ?, 'unknown', 'unknown', ?, 'unknown', 'unknown')`,
-    )
-      .bind(
-        docId,
-        relativePath,
-        parsed.title,
-        parsed.category,
-        tagsJson,
-        obj.etag,
-        contentHash,
-        sizeBytes,
-        now,
-        indexState,
-        now,
-        now,
-      )
-      .run();
-  }
-
-  // Replace derived chunks and FTS entries for this document.
+  // Replace derived chunks, FTS entries, and obsolete vectors for this document.
   await purgeDocumentIndex(env, docId);
+
+  const insertedChunks: Array<{ chunkId: string; text: string; heading: string; ordinal: number }> = [];
   for (const chunk of chunks) {
     const chunkId = `${docId}:r${targetRevision}:c${chunk.ordinal}`;
     await env.SEARCH_DB.prepare(
@@ -280,9 +281,119 @@ export async function indexDocumentFromR2(
     )
       .bind(docId, chunkId, relativePath, parsed.title, tagsText, chunk.heading, chunk.text)
       .run();
+
+    insertedChunks.push({ chunkId, text: chunk.text, heading: chunk.heading, ordinal: chunk.ordinal });
   }
 
-  return { status: indexState, chunks: chunks.length };
+  // R05: End-to-end document embedding & Vectorize upsert when SEARCH_VECTOR is enabled.
+  let vectorsUpserted = 0;
+  if (isFeatureEnabled(env.SEARCH_VECTOR) && env.WIKI_VECTORIZE && insertedChunks.length > 0) {
+    const provider = await resolveActiveEmbeddingProvider(env, fetchImpl);
+    if (provider) {
+      try {
+        for (let i = 0; i < insertedChunks.length; i += EMBED_BATCH_SIZE) {
+          const batch = insertedChunks.slice(i, i + EMBED_BATCH_SIZE);
+          const vectors = await provider.embed(
+            batch.map((b) => (b.heading ? `${b.heading}\n${b.text}` : b.text)),
+            "document",
+          );
+          const records = batch.map((b, idx) => ({
+            id: b.chunkId,
+            values: vectors[idx],
+            metadata: {
+              doc_id: docId,
+              chunk_id: b.chunkId,
+              revision: targetRevision,
+              generation: provider.generation,
+              visibility: "shared",
+            },
+          }));
+          await env.WIKI_VECTORIZE.upsert(records);
+          for (const b of batch) {
+            await env.SEARCH_DB.prepare(
+              "UPDATE chunks SET model_generation = ?, vector_id = ? WHERE chunk_id = ?",
+            )
+              .bind(provider.generation, b.chunkId, b.chunkId)
+              .run();
+          }
+          vectorsUpserted += records.length;
+        }
+        await env.SEARCH_DB.prepare(
+          `INSERT INTO model_generations(generation, provider, model, dimensions, metric, chunker_version, state, created_at, activated_at)
+           VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?)
+           ON CONFLICT(generation) DO UPDATE SET state = 'active', activated_at = excluded.activated_at`,
+        )
+          .bind(
+            provider.generation,
+            provider.provider,
+            provider.model,
+            provider.dimensions,
+            provider.metric,
+            CHUNKER_VERSION,
+            now,
+            now,
+          )
+          .run();
+      } catch {
+        // Keyword/FTS index remains usable; report partial status truthfully.
+        indexState = "partial";
+        lastError = "vector_embed_failed";
+      }
+    }
+  }
+
+  if (currentDoc) {
+    await env.SEARCH_DB.prepare(
+      `UPDATE documents
+       SET path = ?, title = ?, category = ?, tags_json = ?, etag = ?, content_hash = ?,
+           size_bytes = ?, state = 'active', revision = ?, indexed_revision = ?,
+           index_state = ?, last_error = ?, updated_at = ?
+       WHERE doc_id = ?`,
+    )
+      .bind(
+        relativePath,
+        parsed.title,
+        parsed.category,
+        tagsJson,
+        obj.etag,
+        contentHash,
+        sizeBytes,
+        targetRevision,
+        targetRevision,
+        indexState,
+        lastError,
+        now,
+        docId,
+      )
+      .run();
+  } else {
+    await env.SEARCH_DB.prepare(
+      `INSERT INTO documents(
+         doc_id, path, title, category, tags_json, etag, content_hash, size_bytes,
+         modified_at, visibility, state, revision, indexed_revision, index_state, last_error,
+         created_at, created_by_actor_id, created_by_label,
+         updated_at, updated_by_actor_id, updated_by_label
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'shared', 'active', 1, 1, ?, ?, ?, 'unknown', 'unknown', ?, 'unknown', 'unknown')`,
+    )
+      .bind(
+        docId,
+        relativePath,
+        parsed.title,
+        parsed.category,
+        tagsJson,
+        obj.etag,
+        contentHash,
+        sizeBytes,
+        now,
+        indexState,
+        lastError,
+        now,
+        now,
+      )
+      .run();
+  }
+
+  return { status: indexState, doc_id: docId, chunks: chunks.length, vectors_upserted: vectorsUpserted };
 }
 
 /**
@@ -332,7 +443,7 @@ export async function drainOutbox(
           .bind(Date.now(), row.doc_id)
           .run();
       } else {
-        await indexDocumentFromR2(env, row.path, row.revision);
+        await indexDocumentFromR2(env, row.path, row.revision, row.doc_id);
       }
       await env.SEARCH_DB.prepare(
         "UPDATE index_outbox SET state = 'done', lease_until = NULL, last_error = NULL, updated_at = ? WHERE event_id = ?",
@@ -371,8 +482,8 @@ export async function drainOutbox(
 /**
  * Bounded R2-to-D1 catalog reconciliation. Walks R2 objects page-by-page using
  * a saved cursor checkpoint in `reconcile_state`, discovers existing/changed
- * files, repairs missed outbox events, and tombstones removed files when a full
- * pass completes.
+ * files, repairs missed outbox events, skips trashed tombstones, and marks
+ * removed files deleted when a full pass completes.
  */
 export async function reconcileCatalog(
   env: Env,
@@ -417,24 +528,25 @@ export async function reconcileCatalog(
     if (!obj.key.startsWith(wikiPrefix)) continue;
     const relativePath = obj.key.slice(wikiPrefix.length);
     if (!isIndexableWikiPath(relativePath)) continue;
+    // R04: Never resurrect a tombstoned/trashed document if R2 retirement is pending.
+    if (await isPathTrashed(env, relativePath)) continue;
+
     scanned++;
     seenPaths.add(relativePath);
 
-    const docId = await stableDocId(relativePath);
     const existing = await env.SEARCH_DB.prepare(
-      "SELECT etag, index_state, state FROM documents WHERE doc_id = ?",
+      "SELECT doc_id, etag, index_state, state FROM documents WHERE path = ? AND state = 'active' LIMIT 1",
     )
-      .bind(docId)
-      .first<{ etag: string | null; index_state: string; state: string }>();
+      .bind(relativePath)
+      .first<{ doc_id: string; etag: string | null; index_state: string; state: string }>();
 
     const needsIndex =
       !existing ||
-      existing.state !== "active" ||
       existing.index_state !== "ready" ||
       (obj.etag && existing.etag !== obj.etag);
 
     if (needsIndex) {
-      await indexDocumentFromR2(env, relativePath);
+      await indexDocumentFromR2(env, relativePath, undefined, existing?.doc_id);
       indexed++;
     }
   }
@@ -442,15 +554,12 @@ export async function reconcileCatalog(
   const completedPass = !listed.truncated;
   const nextCursor = listed.truncated ? (listed.cursor ?? null) : null;
 
-  // When a full single-pass scan completes (started from beginning and not truncated),
-  // detect active catalog entries in this scope that no longer exist in R2.
   if (completedPass && !prevState?.r2_cursor) {
-    const likePrefix = folderPrefix ? `${folderPrefix.replace(/[\\%_]/g, (c) => "\\" + c)}%` : null;
-    const existingDocs = likePrefix
+    const existingDocs = folderPrefix
       ? await env.SEARCH_DB.prepare(
-          "SELECT doc_id, path FROM documents WHERE state = 'active' AND path LIKE ? ESCAPE '\\'",
+          "SELECT doc_id, path FROM documents WHERE state = 'active' AND SUBSTR(path, 1, ?) = ?",
         )
-          .bind(likePrefix)
+          .bind(folderPrefix.length, folderPrefix)
           .all<{ doc_id: string; path: string }>()
       : await env.SEARCH_DB.prepare("SELECT doc_id, path FROM documents WHERE state = 'active'")
           .all<{ doc_id: string; path: string }>();

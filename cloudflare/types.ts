@@ -96,6 +96,8 @@ export interface Env extends RateConfig {
   HISTORY_TOOLS?: string;
   TRASH_TOOLS?: string;
   RBAC_V2?: string;
+  /** Opt-in flag to allow explicit edit-scope OAuth consent for authorized Dot L2 agents (default false: read-only). */
+  OAUTH_ALLOW_EDIT?: string;
   /** Optional 9Router server-side embedding config (never exposed to agents). */
   NINEROUTER_BASE_URL?: string;
   NINEROUTER_EMBEDDING_KEY?: string;
