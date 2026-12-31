@@ -6,18 +6,76 @@ import Icon from "@/components/Icon";
 import { useSession, sessionChanged } from "@/components/Session";
 import s from "./keys.module.css";
 
-const rights = { read: "อ่าน Wiki", edit: "อ่านและแก้ไข Wiki", ingest: "นำเข้าข้อมูล" };
-type RecordKey = {
-  id: string; agent: string; scope: keyof typeof rights; created_at: number;
-  created_by: string; revoked_at: number | null; revoked_by: string | null;
-  expires_at: number; last_used: number | null; replaces: string | null;
+const rights = { read: "อ่าน Wiki (Legacy)", edit: "อ่านและแก้ไข Wiki (Legacy)", ingest: "นำเข้าข้อมูล (Ingest)" };
+const presetLabels: Record<string, string> = {
+  L1: "L1 Reader · อ่านและค้นหา",
+  L2: "L2 Contributor · อ่านและเขียน",
+  L3: "L3 Curator · จัดระเบียบ/ย้ายไฟล์",
+  L4: "L4 Maintainer · ประวัติ/ถังขยะ",
 };
-type Entry = Omit<RecordKey, "scope"> & { scope: string; last: string; expiry: string };
+const addonOptions = [
+  { id: "index.manage", label: "index.manage (สั่ง Reindex แบบจำกัดขอบเขต)" },
+  { id: "history.read", label: "history.read (อ่านประวัติเวอร์ชัน)" },
+  { id: "activity.read", label: "activity.read (อ่านไทม์ไลน์กิจกรรม)" },
+  { id: "memory.ingest", label: "memory.ingest (นำเข้าไฟล์ต้นทาง)" },
+];
+
+type RecordKey = {
+  id: string;
+  agent: string;
+  scope: keyof typeof rights;
+  role_preset?: "L1" | "L2" | "L3" | "L4" | null;
+  capabilities_json?: string | null;
+  allowed_prefixes_json?: string | null;
+  policy_version?: number;
+  label?: string | null;
+  created_at: number;
+  created_by: string;
+  revoked_at: number | null;
+  revoked_by: string | null;
+  expires_at: number;
+  last_used: number | null;
+  replaces: string | null;
+};
+
+type Entry = Omit<RecordKey, "scope"> & {
+  rawScope: keyof typeof rights;
+  scope: string;
+  addons: string[];
+  prefixes: string[];
+  last: string;
+  expiry: string;
+};
+
 const endpoint = "/api/admin/keys";
 const filters = ["ทั้งหมด", "ใช้งาน", "เพิกถอนแล้ว", "หมดอายุ"];
-type Action = "create" | "rotate" | "revoke" | "reveal";
-const labels = { create: "สร้าง API Key", rotate: "ออกคีย์ใหม่", revoke: "เพิกถอนคีย์", reveal: "เก็บคีย์ไว้ตอนนี้" };
+type Action = "create" | "update" | "rotate" | "revoke" | "reveal";
+const labels: Record<Action, string> = {
+  create: "สร้าง API Key",
+  update: "ปรับระดับสิทธิ์คีย์",
+  rotate: "ออกคีย์ใหม่",
+  revoke: "เพิกถอนคีย์",
+  reveal: "เก็บคีย์ไว้ตอนนี้",
+};
 const date = (t: number) => new Date(t).toLocaleString("th-TH", { dateStyle: "short", timeStyle: "short" });
+
+function safeStringList(raw?: string | null): string[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+function formatRight(k: RecordKey, addons: string[], prefixes: string[]): string {
+  const base = k.role_preset && presetLabels[k.role_preset] ? presetLabels[k.role_preset] : rights[k.scope];
+  const extras: string[] = [];
+  if (addons.length) extras.push("+" + addons.join(", "));
+  if (prefixes.length) extras.push("โฟลเดอร์: " + prefixes.join(", "));
+  return extras.length ? `${base} (${extras.join(" · ")})` : base;
+}
 
 export default function KeysPage() {
   const session = useSession();
@@ -57,8 +115,19 @@ function KeyManager() {
         return;
       }
       const data: { keys: RecordKey[]; csrf: string; validUntil: number; writeUntil: number } = await res.json();
-      setKeys(data.keys.map(k => ({ ...k, scope: rights[k.scope], expiry: date(k.expires_at),
-        last: k.last_used ? date(k.last_used) : "ยังไม่เคยใช้" })));
+      setKeys(data.keys.map(k => {
+        const addons = safeStringList(k.capabilities_json);
+        const prefixes = safeStringList(k.allowed_prefixes_json);
+        return {
+          ...k,
+          rawScope: k.scope,
+          addons,
+          prefixes,
+          scope: formatRight(k, addons, prefixes),
+          expiry: date(k.expires_at),
+          last: k.last_used ? date(k.last_used) : "ยังไม่เคยใช้",
+        };
+      }));
       csrf.current = data.csrf;
       setUntil(data.validUntil);
       setWriteUntil(data.writeUntil);
@@ -111,19 +180,43 @@ function KeyManager() {
         if (!await refresh()) return;
         setStepUp(false);
       }
-      const res = await fetch(endpoint, { method: "POST", credentials: "same-origin", cache: "no-store",
+
+      const payload: Record<string, unknown> = { action, id: target?.id };
+      if (action === "create") payload.agent = data.get("agent");
+      if (action === "create" || action === "rotate") payload.days = Number(data.get("days"));
+      if (action === "create" || action === "update") {
+        const roleChoice = String(data.get("role") || "L1");
+        if (roleChoice === "ingest") {
+          payload.scope = "ingest";
+          payload.role_preset = null;
+        } else {
+          payload.role_preset = roleChoice;
+        }
+        payload.addons = data.getAll("addons").map(String);
+        const rawPrefixes = String(data.get("allowed_prefixes") || "")
+          .split(",")
+          .map(p => p.trim())
+          .filter(Boolean);
+        payload.allowed_prefixes = rawPrefixes;
+        const labelText = String(data.get("label") || "").trim();
+        if (labelText) payload.label = labelText;
+      }
+
+      const res = await fetch(endpoint, {
+        method: "POST", credentials: "same-origin", cache: "no-store",
         headers: { "Content-Type": "application/json", "X-Sarn-CSRF": csrf.current },
-        body: JSON.stringify({ action, id: target?.id, agent: data.get("agent"), scope: data.get("scope"), days: Number(data.get("days")) }) });
+        body: JSON.stringify(payload),
+      });
       if (res.status === 401 && (await res.json()).error === "step_up_required") {
         setStepUp(true); setNotice("กรุณายืนยัน 2FA ก่อนเปลี่ยนแปลงคีย์"); return;
       }
       if (res.status === 401 || res.status === 403) { dialog.current?.close(); sessionChanged(); return; }
       if (!res.ok) {
-        setNotice(res.status === 409 ? "สถานะคีย์เปลี่ยนไปแล้ว ปิดหน้าต่างเพื่อโหลดใหม่" :
-          res.status === 400 ? "ตรวจสอบชื่อ Agent และสิทธิ์อีกครั้ง" : "ดำเนินการไม่สำเร็จ ปิดหน้าต่างเพื่อตรวจสอบสถานะ");
+        setNotice(res.status === 409 ? "สถานะคีย์เปลี่ยนไปแล้วหรือต้องรัน DB migration ก่อน ปิดหน้าต่างเพื่อโหลดใหม่" :
+          res.status === 400 ? "ตรวจสอบชื่อ Agent, ระดับสิทธิ์ และชื่อโฟลเดอร์อีกครั้ง" : "ดำเนินการไม่สำเร็จ ปิดหน้าต่างเพื่อตรวจสอบสถานะ");
         return;
       }
-      if (action === "revoke") { dialog.current?.close(); return; }
+      if (action === "revoke" || action === "update") { dialog.current?.close(); return; }
       const result = await res.json();
       setFilter(0); setQuery(""); setSecret(result.secret); setAction("reveal");
     } catch { setNotice("การเชื่อมต่อขัดข้อง ปิดหน้าต่างแล้วตรวจรายการก่อนลองใหม่"); }
@@ -145,19 +238,23 @@ function KeyManager() {
   const active = keys.filter(k => status(k) === 1);
   const counts = filters.map((_, i) => i ? keys.filter(k => status(k) === i).length : keys.length);
   const visible = keys.filter(k => (!filter || filter === status(k)) &&
-    (k.agent + " " + k.id).toLowerCase().includes(query.trim().toLowerCase()));
+    (k.agent + " " + k.id + " " + (k.label || "")).toLowerCase().includes(query.trim().toLowerCase()));
   const events = keys.flatMap(k => [
     { at: k.created_at, text: k.created_by + (k.replaces ? " ออกคีย์แทน " + k.replaces : " สร้างคีย์") + " · " + k.agent + " · " + k.id },
     ...(k.revoked_at ? [{ at: k.revoked_at, text: k.revoked_by + " เพิกถอน " + k.agent + " · " + k.id }] : [])
   ]).sort((a,b) => b.at - a.at).map(e => date(e.at) + " · " + e.text);
 
+  const defaultRoleForTarget = target
+    ? (target.role_preset || (target.rawScope === "ingest" ? "ingest" : target.rawScope === "edit" ? "L2" : "L1"))
+    : "L1";
+
   return <main className={s.page}>
     <nav aria-label="ตำแหน่งหน้า"><Link href="/connect/">แนวคิดการทำงาน</Link> / API Keys</nav>
     <div className={s.heading}>
-      <div><h1>จัดการ API Key</h1><p>กำหนดว่าแต่ละ Agent เข้าถึงข้อมูลอะไรได้บ้าง</p></div>
+      <div><h1>จัดการ API Key</h1><p>กำหนดและปรับระดับสิทธิ์ของแต่ละ Agent (L1–L4, Add-ons, และโฟลเดอร์ที่อนุญาต)</p></div>
       <button className={s.primary} onClick={() => open("create")}><Icon name="plus" /> สร้าง API Key</button>
     </div>
-    <div className={s.banner}><Icon name="info" /><span><b>คีย์ที่จัดการผ่านเว็บ</b> ใช้คีย์แยกตาม Agent และสิทธิ์ที่กำหนด ปิดคีย์ร่วมแล้ว เวลาใช้ล่าสุดอาจคลาดเคลื่อนประมาณ 1 นาที</span></div>
+    <div className={s.banner}><Icon name="info" /><span><b>คีย์ที่จัดการผ่านเว็บ</b> ใช้คีย์แยกตาม Agent และปรับระดับสิทธิ์ของคีย์เก่าหรือคีย์ใหม่ได้ทันทีโดยไม่ต้องออกคีย์ใหม่ (สำหรับ OAuth หากเปลี่ยนระหว่าง read/edit ต้องเชื่อมต่อใหม่เพื่อยืนยันสิทธิ์)</span></div>
     <div className={s.bar}>
       <div className={s.tabs}>{filters.map((f, i) =>
         <button key={f} aria-pressed={filter === i} onClick={() => setFilter(i)}>{f} <span>{counts[i]}</span></button>)}</div>
@@ -169,10 +266,11 @@ function KeyManager() {
         const prior = active.find(a => a.id === k.replaces);
         const newer = active.find(a => a.replaces === k.id);
         return <article className={s.row} key={k.id} aria-label={k.agent + " " + k.id}>
-          <div className={s.name}><span><Icon name="key" size={21}/></span><div><strong>{k.agent}</strong><code>•••• {k.id}</code></div></div>
+          <div className={s.name}><span><Icon name="key" size={21}/></span><div><strong>{k.label ? `${k.agent} (${k.label})` : k.agent}</strong><code>•••• {k.id}</code></div></div>
           <span>{k.scope}</span><span><small>ใช้ล่าสุด </small>{k.last}</span>
           {status(k) !== 1 ? <span className={s.muted}>{filters[status(k)]}</span> : <span className={s.ok}><small>หมดอายุ </small>{k.expiry}</span>}
           <div className={s.actions}>{status(k) === 1 && <>
+            <button onClick={() => open("update", k)}>ปรับสิทธิ์</button>
             {!prior && !newer && <button onClick={() => open("rotate", k)}><Icon name="refresh" size={15}/> เปลี่ยนคีย์</button>}
             <button className={s.danger} onClick={() => open("revoke", k)}>{newer ? "เพิกถอนคีย์เก่า" : "เพิกถอน"}</button>
           </>}</div>
@@ -185,11 +283,33 @@ function KeyManager() {
       {events.length ? events.map((e, i) => <p key={i}>{e}</p>) : <p>ยังไม่มีการเปลี่ยนแปลง</p>}
     </section>
     <dialog ref={dialog} className={s.dialog} aria-labelledby="key-action" onCancel={e => { if (busy) e.preventDefault(); }} onClose={() => { setSecret(""); setTarget(undefined); setNotice(""); void refresh(); }}>
-      <form key={action} onSubmit={e => { e.preventDefault(); submit(e.currentTarget); }}>
+      <form key={action + (target?.id || "")} onSubmit={e => { e.preventDefault(); submit(e.currentTarget); }}>
         <h2 id="key-action">{labels[action]}</h2>{action !== "reveal" && notice && <p role="alert" className={s.note}>{notice}</p>}
         {action === "create" && <>
-          <label>Agent ID<input required name="agent" pattern="[a-zA-Z0-9][a-zA-Z0-9_\-]{0,63}" maxLength={64} placeholder="เช่น research-bot" onChange={e => e.target.setCustomValidity(e.target.value === "broadcast" ? "ชื่อนี้สงวนไว้สำหรับระบบ" : "")}/></label>
-          <label>สิทธิ์<select name="scope"><option value="read">อ่าน Wiki</option><option value="edit">อ่านและแก้ไข Wiki</option><option value="ingest">นำเข้าข้อมูล</option></select></label>
+          <label>Agent ID<input required name="agent" pattern="[a-zA-Z0-9][a-zA-Z0-9_\-]{0,63}" maxLength={64} placeholder="เช่น Dot_moc หรือ research-bot" onChange={e => e.target.setCustomValidity(e.target.value === "broadcast" ? "ชื่อนี้สงวนไว้สำหรับระบบ" : "")}/></label>
+        </>}
+        {action === "update" && <p>Agent <b>{target?.agent}</b> (<code>{target?.id}</code>)<br/>การปรับสิทธิ์มีผลทันทีโดยไม่ต้องออกคีย์ใหม่ (หากใช้ผ่าน OAuth และเปลี่ยนระหว่าง read/edit ต้องเชื่อมต่อใหม่เพื่อยืนยันสิทธิ์)</p>}
+        {(action === "create" || action === "update") && <>
+          <label>ระดับสิทธิ์ (Preset)
+            <select name="role" defaultValue={defaultRoleForTarget}>
+              <option value="L1">L1 Reader — อ่านและค้นหา Wiki</option>
+              <option value="L2">L2 Contributor — อ่าน ค้นหา และเขียนแก้ไข Wiki (แนะนำสำหรับ Dot)</option>
+              <option value="L3">L3 Curator — L2 + จัดระเบียบโฟลเดอร์/ย้ายไฟล์</option>
+              <option value="L4">L4 Maintainer — L3 + ประวัติเวอร์ชัน/ย้อนกลับ/ถังขยะ</option>
+              <option value="ingest">นำเข้าข้อมูลเท่านั้น (Ingest-only)</option>
+            </select>
+          </label>
+          <fieldset>
+            <legend>สิทธิ์เสริม (Add-ons)</legend>
+            {addonOptions.map(opt => (
+              <label key={opt.id}>
+                <input type="checkbox" name="addons" value={opt.id} defaultChecked={Boolean(target?.addons.includes(opt.id))} />{" "}
+                {opt.label}
+              </label>
+            ))}
+          </fieldset>
+          <label>จำกัดโฟลเดอร์ที่เข้าถึง (เว้นว่าง = ทั้งหมด)<input name="allowed_prefixes" defaultValue={target?.prefixes.join(", ") || ""} placeholder="เช่น notes/, concepts/" /></label>
+          <label>ชื่อแสดงผล (ไม่บังคับ)<input name="label" maxLength={80} defaultValue={target?.label || ""} placeholder="เช่น Dot (Work)" /></label>
         </>}
         {action === "rotate" && <p>{target?.agent} · {target?.scope} <br/>คีย์เดิม {target?.id} ยังใช้ได้จนกว่าจะเพิกถอนหรือหมดอายุ</p>}
         {(action === "create" || action === "rotate") && <label>อายุคีย์<select name="days" defaultValue="30">{[7,30,90].map(n => <option key={n} value={n}>{n} วัน</option>)}</select></label>}

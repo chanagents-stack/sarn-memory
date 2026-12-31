@@ -454,3 +454,115 @@ test("F5: Backlink added after approved move preview is rejected with 409 plan_m
   const lateText = await (await bucket.get("wiki/notes/added-after-preview.md")).text();
   assert.match(lateText, /\[\[notes\/target\]\]/);
 });
+
+test("Key permission update: upgrade existing legacy read key to L3 + add-ons + prefix scope, then downgrade to L1 without reissuing secret", async (t) => {
+  const { signToken } = require("../.wrangler/rate-test/security/crypto-totp.js");
+  const mf = new Miniflare(
+    convertV4MiniflareOptions({
+      modules: true,
+      scriptPath: ".wrangler/oauth-dist/oauth.js",
+      compatibilityDate: "2025-05-01",
+      kvNamespaces: ["OAUTH_KV"],
+      d1Databases: ["KEY_DB", "SEARCH_DB"],
+      r2Buckets: ["WIKI_BUCKET"],
+      bindings: {
+        RATE_MODE: "off",
+        SEARCH_CATALOG: "true",
+        STRUCTURE_TOOLS: "true",
+        ALLOWED_EMAILS: "owner@example.org",
+        KEY_ADMIN_EMAILS: "owner@example.org",
+        TOTP_ACCOUNT_EMAIL: "owner@example.org",
+        TOTP_SECRET_BASE32: "JBSWY3DPEHPK3PXP",
+        SESSION_SECRET: "key-update-test-secret",
+      },
+    }),
+  );
+  t.after(() => mf.dispose());
+
+  const keyDb = await mf.getD1Database("KEY_DB");
+  const searchDb = await mf.getD1Database("SEARCH_DB");
+  await execSchema(keyDb, "cloudflare/agent-keys.sql");
+  await execSchema(keyDb, "cloudflare/auth-state.sql");
+  await execSchema(searchDb, "cloudflare/search-catalog.sql");
+
+  // Insert an existing legacy read key (role_preset = NULL)
+  const legacyId = random(12);
+  const legacySecret = "sarn_v1_" + legacyId + "." + random(32);
+  await keyDb
+    .prepare("INSERT INTO agent_keys(id,digest,agent,scope,created_at,created_by,expires_at) VALUES(?,?,?,'read',1,'owner',?)")
+    .bind(legacyId, hash(legacySecret), "Dot_legacy", Date.now() + 600000)
+    .run();
+
+  const mcpList = async () => {
+    const r = await mf.dispatchFetch("https://local.test/api/mcp", {
+      method: "POST",
+      headers: {
+        Authorization: "Bearer " + legacySecret,
+        "X-Sarn-Agent-Id": "Dot_legacy",
+        Accept: "application/json, text/event-stream",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
+    });
+    const ct = r.headers.get("content-type") || "";
+    const body = ct.startsWith("text/event-stream")
+      ? JSON.parse((await r.text()).split("\n").find((l) => l.startsWith("data:")).slice(5).trim())
+      : await r.json();
+    return body.result.tools.map((x) => x.name);
+  };
+
+  // Before update: legacy read key has no write/move/reindex
+  const beforeTools = await mcpList();
+  assert.ok(beforeTools.includes("wiki_list"));
+  assert.ok(!beforeTools.includes("wiki_write") && !beforeTools.includes("wiki_move") && !beforeTools.includes("wiki_reindex"));
+
+  // Admin updates the existing legacy key to L3 + index.manage + allowed_prefixes=["notes/"]
+  const session = await signToken(
+    {
+      sub: "owner@example.org",
+      google_sub: "owner-1",
+      mfa_verified: true,
+      totp_at: Date.now(),
+      iat: Date.now(),
+      exp: Date.now() + 3600_000,
+    },
+    "key-update-test-secret",
+  );
+  const cookie = { Cookie: "sarn_session=" + session };
+  const { csrf } = await (await mf.dispatchFetch("https://local.test/api/admin/keys", { headers: cookie })).json();
+  const postAdmin = (payload) =>
+    mf.dispatchFetch("https://local.test/api/admin/keys", {
+      method: "POST",
+      headers: { ...cookie, Origin: "https://local.test", "Content-Type": "application/json", "X-Sarn-CSRF": csrf },
+      body: JSON.stringify(payload),
+    });
+
+  // Reject L5/L6 escalation on update
+  assert.equal((await postAdmin({ action: "update", id: legacyId, role_preset: "L6" })).status, 400);
+
+  // Upgrade legacy key -> L3 + index.manage + notes/
+  const upRes = await postAdmin({
+    action: "update",
+    id: legacyId,
+    role_preset: "L3",
+    addons: ["index.manage"],
+    allowed_prefixes: ["notes/"],
+    label: "Dot Upgraded",
+  });
+  assert.equal(upRes.status, 200);
+  const upTools = await mcpList();
+  assert.ok(upTools.includes("wiki_write") && upTools.includes("wiki_move") && upTools.includes("wiki_reindex"));
+
+  // Downgrade same key back to L1 with no add-ons -> immediately loses write/move/reindex
+  const downRes = await postAdmin({
+    action: "update",
+    id: legacyId,
+    role_preset: "L1",
+    addons: [],
+    allowed_prefixes: [],
+  });
+  assert.equal(downRes.status, 200);
+  const downTools = await mcpList();
+  assert.ok(downTools.includes("wiki_list"));
+  assert.ok(!downTools.includes("wiki_write") && !downTools.includes("wiki_move") && !downTools.includes("wiki_reindex"));
+});

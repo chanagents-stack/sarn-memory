@@ -152,6 +152,89 @@ export async function manageKeys(req: Request, env: Env, session: SessionPayload
         .bind(now, session.sub, String(id)).run();
       return result.meta.changes ? reply({ ok: true }) : reply({ error: "key_changed" }, 409);
     }
+
+    const parsePermissionInput = () => {
+      let resolvedScope: KeyScope | null = null;
+      let resolvedPreset: RolePreset | null = null;
+      if (role_preset !== undefined && role_preset !== null && role_preset !== "") {
+        if (!isValidPreset(role_preset)) return { error: "invalid_role_preset" as const };
+        resolvedPreset = role_preset;
+        resolvedScope = presetToLegacyScope(role_preset);
+      } else if (typeof scope === "string" && ["read", "edit", "ingest"].includes(scope)) {
+        resolvedScope = scope as KeyScope;
+      } else {
+        return { error: "invalid_request" as const };
+      }
+
+      let capsJson: string | null = null;
+      if (addons !== undefined && addons !== null) {
+        if (!Array.isArray(addons)) return { error: "invalid_addons" as const };
+        const validAddons: string[] = [];
+        for (const a of addons) {
+          if (typeof a !== "string" || !(ADDON_CAPABILITIES as readonly string[]).includes(a)) {
+            return { error: "invalid_addons" as const };
+          }
+          if (!validAddons.includes(a)) validAddons.push(a);
+        }
+        capsJson = validAddons.length > 0 ? JSON.stringify(validAddons) : null;
+      }
+
+      let prefixesJson: string | null = null;
+      if (allowed_prefixes !== undefined && allowed_prefixes !== null) {
+        if (!Array.isArray(allowed_prefixes) || allowed_prefixes.length > 20) {
+          return { error: "invalid_allowed_prefixes" as const };
+        }
+        const normPrefixes: string[] = [];
+        for (const p of allowed_prefixes) {
+          const norm = typeof p === "string" ? normalizeFolderPrefix(p) : null;
+          if (!norm) return { error: "invalid_allowed_prefixes" as const };
+          if (!normPrefixes.includes(norm)) normPrefixes.push(norm);
+        }
+        prefixesJson = normPrefixes.length > 0 ? JSON.stringify(normPrefixes) : null;
+      }
+
+      const safeLabel = typeof label === "string" ? label.trim().slice(0, 80) || null : null;
+      return { resolvedScope, resolvedPreset, capsJson, prefixesJson, safeLabel };
+    };
+
+    if (action === "update") {
+      const parsedPerm = parsePermissionInput();
+      if ("error" in parsedPerm) return reply({ error: parsedPerm.error }, 400);
+      try {
+        const result = await db
+          .prepare(
+            "UPDATE agent_keys SET scope=?, role_preset=?, capabilities_json=?, allowed_prefixes_json=?, label=COALESCE(?, label), policy_version=COALESCE(policy_version,1)+1 WHERE id=? AND revoked_at IS NULL AND expires_at>?",
+          )
+          .bind(
+            parsedPerm.resolvedScope,
+            parsedPerm.resolvedPreset,
+            parsedPerm.capsJson,
+            parsedPerm.prefixesJson,
+            parsedPerm.safeLabel,
+            String(id),
+            now,
+          )
+          .run();
+        if (!result.meta.changes) return reply({ error: "key_changed" }, 409);
+      } catch (err) {
+        if (!isMissingColumnError(err)) throw err;
+        if (parsedPerm.resolvedPreset || parsedPerm.capsJson || parsedPerm.prefixesJson) {
+          return reply({ error: "migration_required" }, 409);
+        }
+        const result = await db
+          .prepare("UPDATE agent_keys SET scope=? WHERE id=? AND revoked_at IS NULL AND expires_at>?")
+          .bind(parsedPerm.resolvedScope, String(id), now)
+          .run();
+        if (!result.meta.changes) return reply({ error: "key_changed" }, 409);
+      }
+      return reply({
+        ok: true,
+        id: String(id),
+        scope: parsedPerm.resolvedScope,
+        role_preset: parsedPerm.resolvedPreset,
+      });
+    }
+
     if (typeof days !== "number" || ![7,30,90].includes(days)) return reply({ error: "invalid_days" }, 400);
     const newId = randomToken(12);
     const secret = "sarn_v1_" + newId + "." + randomToken(32);
@@ -167,46 +250,8 @@ export async function manageKeys(req: Request, env: Env, session: SessionPayload
       if (!result.meta.changes) return reply({ error: "key_changed" }, 409);
     } else if (action === "create" && typeof agent === "string" && parseAgentId(agent) === agent &&
         agent !== "broadcast") {
-      let resolvedScope: KeyScope | null = null;
-      let resolvedPreset: RolePreset | null = null;
-      if (role_preset !== undefined && role_preset !== null) {
-        if (!isValidPreset(role_preset)) return reply({ error: "invalid_role_preset" }, 400);
-        resolvedPreset = role_preset;
-        resolvedScope = presetToLegacyScope(role_preset);
-      } else if (typeof scope === "string" && ["read", "edit", "ingest"].includes(scope)) {
-        resolvedScope = scope as KeyScope;
-      } else {
-        return reply({ error: "invalid_request" }, 400);
-      }
-
-      let capsJson: string | null = null;
-      if (addons !== undefined && addons !== null) {
-        if (!Array.isArray(addons)) return reply({ error: "invalid_addons" }, 400);
-        const validAddons: string[] = [];
-        for (const a of addons) {
-          if (typeof a !== "string" || !(ADDON_CAPABILITIES as readonly string[]).includes(a)) {
-            return reply({ error: "invalid_addons" }, 400);
-          }
-          if (!validAddons.includes(a)) validAddons.push(a);
-        }
-        capsJson = JSON.stringify(validAddons);
-      }
-
-      let prefixesJson: string | null = null;
-      if (allowed_prefixes !== undefined && allowed_prefixes !== null) {
-        if (!Array.isArray(allowed_prefixes) || allowed_prefixes.length > 20) {
-          return reply({ error: "invalid_allowed_prefixes" }, 400);
-        }
-        const normPrefixes: string[] = [];
-        for (const p of allowed_prefixes) {
-          const norm = typeof p === "string" ? normalizeFolderPrefix(p) : null;
-          if (!norm) return reply({ error: "invalid_allowed_prefixes" }, 400);
-          if (!normPrefixes.includes(norm)) normPrefixes.push(norm);
-        }
-        prefixesJson = JSON.stringify(normPrefixes);
-      }
-
-      const safeLabel = typeof label === "string" ? label.trim().slice(0, 80) || null : null;
+      const parsedPerm = parsePermissionInput();
+      if ("error" in parsedPerm) return reply({ error: parsedPerm.error }, 400);
       await db.prepare(insert + "VALUES (?,?,?,?,?,?,?,?,?,?,2,?,?,NULL)")
         .bind(
           newId,
@@ -215,11 +260,11 @@ export async function manageKeys(req: Request, env: Env, session: SessionPayload
           session.sub,
           expiry,
           agent,
-          resolvedScope,
-          resolvedPreset,
-          capsJson,
-          prefixesJson,
-          safeLabel,
+          parsedPerm.resolvedScope,
+          parsedPerm.resolvedPreset,
+          parsedPerm.capsJson,
+          parsedPerm.prefixesJson,
+          parsedPerm.safeLabel,
           session.name || null,
         )
         .run();
