@@ -30,6 +30,12 @@
       "bucket_name": "sarn-memory-wiki"
     }
   ],
+  "vectorize": [
+    {
+      "binding": "WIKI_VECTORIZE",
+      "index_name": "sarn-wiki-vectors"
+    }
+  ],
   "vars": {
     "KEY_ADMIN_EMAILS": "chan.agents@gmail.com",
     "RATE_MODE": "auth",
@@ -42,7 +48,7 @@
     "ALLOWED_EMAILS": "chan.agents@gmail.com",
     "SEARCH_CATALOG": "true",
     "AUTO_INDEX": "true",
-    "SEARCH_VECTOR": "false",
+    "SEARCH_VECTOR": "true",
     "RBAC_V2": "true",
     "STRUCTURE_TOOLS": "true",
     "HISTORY_TOOLS": "true",
