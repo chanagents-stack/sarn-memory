@@ -1,0 +1,28 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+  "mcpServers": {
+    "sarn-memory": {
+      "type": "streamable-http",
+      "url": "https://sarn-memory.chan-agents.workers.dev/oauth/mcp",
+      "extensions": {
+        "com.openai": {
+          "auth": {
+            "type": "oauth",
+            "client": {
+              "mode": "dcr"
+            },
+            "baseScopes": [
+              "sarn.agent"
+            ],
+            "defaultScopes": [
+              "sarn.agent",
+              "offline_access"
+            ],
+            "authorizationUrl": "https://sarn-memory.chan-agents.workers.dev/oauth/authorize",
+            "tokenUrl": "https://sarn-memory.chan-agents.workers.dev/oauth/token"
+          }
+        }
+      }
+    }
+  }
+}

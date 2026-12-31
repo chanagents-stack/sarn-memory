@@ -40,6 +40,16 @@ pnpm deploy:cf    # wrangler deploy (ต้องล็อกอิน Cloudflar
 
 ## MCP Streamable HTTP
 
+### ChatGPT Plugin 1.1.0
+
+ใช้แพ็กเกจใน `plugins/sarn-memory/` กับ `https://sarn-memory.chan-agents.workers.dev/oauth/mcp` ผ่าน OAuth และ DCR โดยใช้ PKCE S256 เฉพาะ callback ของ ChatGPT เมื่อเลือก Connect ให้ตรวจโดเมน SARN แล้วกรอกคีย์เฉพาะ Agent ในหน้าอนุญาต เลือกสิทธิ์ตรงกับคีย์ ห้ามส่งคีย์ในแชตหรือใส่ไว้ใน ZIP
+
+Worker ใช้ `OAUTH_KV` แยกสำหรับ OAuth โดยเก็บคีย์ใน grant props ที่เข้ารหัส โทเคนเข้าถึงมีอายุ 15 นาที การอนุญาตมีอายุสูงสุด 7 วัน ตรวจสิทธิ์คีย์เดิมทุกครั้งที่แลกโทเคน ต่ออายุ และเรียกเครื่องมือ หากคีย์ถูกเพิกถอน หมดอายุ หรือเปลี่ยนสิทธิ์ ให้เชื่อมต่อใหม่ด้วยคีย์ที่ใช้งานได้
+
+ก่อน deploy ให้รัน `npm run build`, `npm run test:security` และ `npm run test:oauth` ซึ่งใช้ Miniflare ทดสอบกับ KV, D1 และ R2 จำลอง หลัง deploy ใช้ `npm run smoke:oauth` ตรวจ metadata และการตอบกลับเมื่อไม่มีโทเคน การทดสอบจาก ChatGPT ต้องเชื่อมต่อปลั๊กอินรุ่นนี้แล้วลองอ่าน AGENTS.md
+
+### Agent API Key
+
 Worker เปิด endpoint `/api/mcp` ด้วย `@modelcontextprotocol/server` 2.6.0 รองรับ MCP protocol `2026-07-28` และ legacy clients แบบ stateless (เช่น `2025-06-18`) โดย SDK จัดการ transport และ protocol
 
 - ตั้งค่า MCP client ให้ใช้ URL `https://<worker-host>/api/mcp`

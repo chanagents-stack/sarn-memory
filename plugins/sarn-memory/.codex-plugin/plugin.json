@@ -1,0 +1,26 @@
+{
+  "interface": {
+    "category": "Productivity",
+    "composerIcon": "./assets/sarn.svg",
+    "defaultPrompt": [
+      "เปิดดัชนี SARN แล้วสรุปหัวข้อหลักพร้อมชื่อไฟล์",
+      "อ่าน AGENTS.md แล้วสรุปกฎการเขียน Wiki",
+      "ช่วยร่างบันทึกจากบทสนทนานี้ให้ตรวจดูก่อนบันทึก"
+    ],
+    "developerName": "chanchai som",
+    "displayName": "SARN Memory",
+    "logo": "./assets/sarn.svg",
+    "longDescription": "ค้นจากดัชนี อ่านและสรุปหน้า Wiki พร้อมระบุแหล่งที่มา บันทึกหรือรับข้อมูลต้นฉบับตามสิทธิ์ของคีย์ที่เชื่อมต่อ",
+    "shortDescription": "อ่านและจัดการ Wiki ของทีม",
+    "capabilities": []
+  },
+  "name": "sarn-memory",
+  "version": "1.1.0",
+  "description": "ค้นจากดัชนี อ่านและสรุปหน้า Wiki พร้อมระบุแหล่งที่มา บันทึกหรือรับข้อมูลต้นฉบับตามสิทธิ์ของคีย์ที่เชื่อมต่อ",
+  "author": {
+    "name": "chanchai som"
+  },
+  "keywords": [],
+  "skills": "./skills",
+  "mcpServers": "./.mcp.json"
+}

@@ -1,6 +1,7 @@
 {
   "name": "sarn-memory",
-  "main": "cloudflare/worker.ts",
+  "main": "cloudflare/oauth.mjs",
+  "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "4ccfe5a94f744923b2c41aad935777ea" }],
   "compatibility_date": "2025-05-01",
   "keep_vars": true,
   "d1_databases": [

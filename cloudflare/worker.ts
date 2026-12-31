@@ -393,7 +393,7 @@ async function handleMcp(
     if (!auth.ok) return mcpJson(request, env, rpcError(typeof listing.id === "string" || typeof listing.id === "number" ? listing.id : null, -32001, "Authentication required", { error: auth.error, message: auth.message }), auth.status);
     listedScope = auth.scope;
   }
-  const server = new McpServer({ name: "sarn-memory", version: "1.0.0" });
+  const server = new McpServer({ name: "sarn-memory", version: "1.1.0" });
   for (const tool of MCP_TOOLS) {
     if (listedScope) {
       const allowed = listedScope === "ingest" ? ["memory_ingest"] :

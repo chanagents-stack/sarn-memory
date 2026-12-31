@@ -1,8 +1,10 @@
 {
   "name": "sarn-memory",
-  "version": "0.1.0",
+  "version": "1.1.0",
   "private": true,
   "scripts": {
+    "smoke:oauth": "node cloudflare/oauth-smoke.mjs",
+    "test:oauth": "wrangler deploy --dry-run --outdir .wrangler/oauth-dist && node --test cloudflare/oauth.test.cjs",
     "test:security": "npm run test:rate && node --test cloudflare/security.test.cjs cloudflare/keys.test.cjs cloudflare/mcp.test.cjs",
     "test:rate": "tsc cloudflare/worker.ts --outDir .wrangler/rate-test --target es2022 --module commonjs --strict --skipLibCheck && node --test cloudflare/rate.test.cjs",
     "dev": "next dev",
@@ -13,6 +15,7 @@
     "cf:deploy": "wrangler deploy"
   },
   "dependencies": {
+    "@cloudflare/workers-oauth-provider": "1.5.0",
     "@modelcontextprotocol/server": "2.6.0",
     "next": "^15.5.0",
     "react": "^19.1.0",
