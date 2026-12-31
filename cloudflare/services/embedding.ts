@@ -209,12 +209,20 @@ export class NineRouterEmbeddingProvider implements EmbeddingProvider {
       if (!Array.isArray(json?.data)) throw new Error("invalid_embedding_response");
 
       // Order by data[].index to guard against out-of-order provider payloads.
+      // Some OpenAI-compatible gateways omit `index` on single-input responses.
       const ordered: unknown[] = new Array(texts.length);
-      for (const item of json.data) {
-        if (typeof item?.index !== "number" || item.index < 0 || item.index >= texts.length) {
+      const dataItems = json.data;
+      for (const item of dataItems) {
+        const idx =
+          typeof item?.index === "number"
+            ? item.index
+            : texts.length === 1 && dataItems.length === 1
+              ? 0
+              : -1;
+        if (idx < 0 || idx >= texts.length) {
           throw new Error("invalid_embedding_index");
         }
-        ordered[item.index] = item.embedding;
+        ordered[idx] = item.embedding;
       }
       return validateVectors(ordered, texts.length, this.dimensions);
     } finally {

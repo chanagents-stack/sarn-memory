@@ -361,11 +361,13 @@ export async function indexDocumentFromR2(
             now,
           )
           .run();
-      } catch {
+      } catch (err) {
         // Keyword/FTS index remains usable; report partial status truthfully.
+        const code = err instanceof Error ? err.message : "vector_embed_failed";
+        console.warn(JSON.stringify({ event: "index_vector_embed_failed", code }));
         indexState = "partial";
         vectorState = "failed";
-        lastError = "vector_embed_failed";
+        lastError = /^provider_|^embedding_|^invalid_/.test(code) ? code : "vector_embed_failed";
       }
     }
   }

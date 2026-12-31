@@ -43,6 +43,7 @@ export async function hybridSearch(
   };
   degraded: boolean;
   degraded_reason?: string;
+  degraded_detail?: string;
 }>> {
   const mode = input.mode || "auto";
   const vectorEnabled = isFeatureEnabled(env.SEARCH_VECTOR) && Boolean(env.WIKI_VECTORIZE);
@@ -75,16 +76,23 @@ export async function hybridSearch(
   }
   const limit = input.limit ?? 10;
 
-  let vectorMatches: Array<{ id: string; score: number; metadata?: Record<string, string | number | boolean> }>;
+  const sanitizeError = (err: unknown, fallback: string): string => {
+    if (err instanceof Error && err.name === "AbortError") return "provider_timeout";
+    if (err instanceof SyntaxError) return "invalid_embedding_response";
+    const msg = err instanceof Error ? err.message : "";
+    if (/^(?:provider_http_[1-5][0-9]{2}|provider_redirect_blocked|provider_timeout|invalid_embedding_response|invalid_embedding_index|embedding_dimension_mismatch|embedding_cardinality_mismatch|embedding_non_finite_value|embedding_dimensions_unsupported|batch_too_large)$/.test(msg)) {
+      return msg;
+    }
+    if (err instanceof TypeError) return "provider_unreachable";
+    return fallback;
+  };
+
+  let queryVec: number[];
   try {
-    const [queryVec] = await provider.embed([input.query.trim()], "query");
-    const queried = await env.WIKI_VECTORIZE.query(queryVec, {
-      topK: Math.min(40, limit * 3),
-      filter: { generation: provider.generation, visibility: "shared" },
-      returnMetadata: "all",
-    });
-    vectorMatches = queried.matches ?? [];
-  } catch {
+    [queryVec] = await provider.embed([input.query.trim()], "query");
+  } catch (err) {
+    const detail = sanitizeError(err, "embed_error");
+    console.warn(JSON.stringify({ event: "hybrid_embed_failed", detail }));
     return {
       ok: true,
       data: {
@@ -92,6 +100,30 @@ export async function hybridSearch(
         mode_used: "keyword",
         degraded: true,
         degraded_reason: "embedding_provider_failed",
+        degraded_detail: detail,
+      },
+    };
+  }
+
+  let vectorMatches: Array<{ id: string; score: number; metadata?: Record<string, string | number | boolean> }>;
+  try {
+    const queried = await env.WIKI_VECTORIZE.query(queryVec, {
+      topK: Math.min(40, limit * 3),
+      filter: { generation: provider.generation, visibility: "shared" },
+      returnMetadata: "all",
+    });
+    vectorMatches = queried.matches ?? [];
+  } catch (err) {
+    const detail = err instanceof Error ? err.message.slice(0, 120) : "vectorize_error";
+    console.warn(JSON.stringify({ event: "hybrid_vectorize_failed", detail }));
+    return {
+      ok: true,
+      data: {
+        ...keywordRes.data,
+        mode_used: "keyword",
+        degraded: true,
+        degraded_reason: "vectorize_query_failed",
+        degraded_detail: "vectorize_query_error",
       },
     };
   }

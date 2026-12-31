@@ -24,6 +24,7 @@ type Settings = {
   writeUntil: number;
 };
 type ServerStep = {
+  ts?: number;
   at_ms: number;
   stage: string;
   status: "ok" | "warn" | "error";
@@ -106,6 +107,12 @@ class ApiError extends Error {
   }
 }
 
+function formatTimestamp(ms: number): string {
+  const d = new Date(ms);
+  const pad = (n: number, len = 2) => String(n).padStart(len, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}.${pad(d.getMilliseconds(), 3)}`;
+}
+
 async function readResponse<T>(response: Response): Promise<T> {
   const data = await response.json().catch(() => ({} as Record<string, unknown>));
   if (!response.ok || data.ok === false) {
@@ -132,10 +139,8 @@ export default function EmbeddingPage() {
   const logSeq = useRef(0);
   const logEndRef = useRef<HTMLOListElement>(null);
 
-  function pushLog(source: "client" | "worker", level: "info" | "ok" | "warn" | "error", text: string, elapsedMs?: number) {
-    const label = elapsedMs !== undefined
-      ? `+${(elapsedMs / 1000).toFixed(2)}s`
-      : new Date().toLocaleTimeString("th-TH", { hour12: false });
+  function pushLog(source: "client" | "worker", level: "info" | "ok" | "warn" | "error", text: string, timestampMs?: number) {
+    const label = formatTimestamp(timestampMs ?? Date.now());
     logSeq.current += 1;
     setLogs(prev => [...prev.slice(-49), { id: logSeq.current, time: label, source, level, text }]);
   }
@@ -185,7 +190,7 @@ export default function EmbeddingPage() {
   async function run(action: "profile" | "test") {
     if (!settings || busy) return;
     setError("");
-    if (Date.now() >= settings.writeUntil) {
+    if (action !== "test" && Date.now() >= settings.writeUntil) {
       setNeedsMfa(true);
       return;
     }
@@ -197,21 +202,20 @@ export default function EmbeddingPage() {
     if (action === "test") {
       setLogs([]);
       setTestState({ kind: "running", elapsedMs: 0 });
-      pushLog("client", "info", `เริ่มทดสอบโปรไฟล์ ${draft.provider === "9router" ? "9Router" : "Workers AI"} (${draft.model_id || "-"}, ${draft.expected_dimensions} มิติ)`, 0);
+      pushLog("client", "info", `เริ่มทดสอบโปรไฟล์ ${draft.provider === "9router" ? "9Router" : "Workers AI"} (${draft.model_id || "-"}, ${draft.expected_dimensions} มิติ)`, startedAt);
       if (draft.provider === "9router") {
         pushLog(
           "client",
           settings.credential_configured && settings.cf_access_configured ? "ok" : "warn",
           `ตรวจสถานะเบื้องต้น: API Key (${settings.credential_configured ? "ตั้งค่าแล้ว" : "ยังไม่ตั้งค่า"}) · CF Access (${settings.cf_access_configured ? "ตั้งค่าแล้ว" : "ยังไม่ตั้งค่า"})`,
-          Date.now() - startedAt,
         );
       }
-      pushLog("client", "info", "ส่งคำขอ POST /api/admin/embedding/test ไปยัง Cloudflare Worker…", Date.now() - startedAt);
+      pushLog("client", "info", "ส่งคำขอ POST /api/admin/embedding/test ไปยัง Cloudflare Worker…");
       timer = window.setInterval(() => {
         const elapsed = Date.now() - startedAt;
         setTestState({ kind: "running", elapsedMs: elapsed });
         if (elapsed >= nextHeartbeat) {
-          pushLog("client", "info", `กำลังรอการตอบกลับจากปลายทาง… (${(elapsed / 1000).toFixed(1)}s / timeout 15s)`, elapsed);
+          pushLog("client", "info", `กำลังรอการตอบกลับจากปลายทาง… (${(elapsed / 1000).toFixed(1)}s / timeout 15s)`);
           nextHeartbeat += 3000;
         }
       }, 100);
@@ -244,11 +248,11 @@ export default function EmbeddingPage() {
         const resData = await readResponse<TestResult>(response);
         if (Array.isArray(resData.steps)) {
           for (const st of resData.steps) {
-            pushLog("worker", st.status, `[${st.stage}] ${st.detail}`, st.at_ms);
+            pushLog("worker", st.status, `[${st.stage}] ${st.detail}`, st.ts ?? (startedAt + st.at_ms));
           }
         }
         const totalMs = Date.now() - startedAt;
-        pushLog("client", "ok", `เสร็จสิ้น: เชื่อมต่อสำเร็จ (${resData.dimensions} มิติ · ${resData.latency_ms} ms)`, totalMs);
+        pushLog("client", "ok", `เสร็จสิ้น: เชื่อมต่อสำเร็จ (${resData.dimensions} มิติ · ${resData.latency_ms} ms)`);
         setTestState({ kind: "success", data: resData, elapsedMs: totalMs });
       }
     } catch (err) {
@@ -260,11 +264,11 @@ export default function EmbeddingPage() {
       if (action === "test") {
         if (Array.isArray(serverSteps)) {
           for (const st of serverSteps) {
-            pushLog("worker", st.status, `[${st.stage}] ${st.detail}`, st.at_ms);
+            pushLog("worker", st.status, `[${st.stage}] ${st.detail}`, st.ts ?? (startedAt + st.at_ms));
           }
         }
         const totalMs = Date.now() - startedAt;
-        pushLog("client", "error", `สิ้นสุดด้วยข้อผิดพลาด${httpStatus ? ` (HTTP ${httpStatus})` : ""}: ${key || "network_error"}`, totalMs);
+        pushLog("client", "error", `สิ้นสุดด้วยข้อผิดพลาด${httpStatus ? ` (HTTP ${httpStatus})` : ""}: ${key || "network_error"}`);
         setTestState({ kind: "error", code: key || "network_error", httpStatus, message: formatted, elapsedMs: totalMs });
       } else {
         setError(formatted);

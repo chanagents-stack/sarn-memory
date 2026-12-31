@@ -53,7 +53,7 @@ export async function handleEmbeddingAdmin(
     return reply({ error: "reauthenticate" }, 401);
   }
   const writeUntil = Math.min(session.exp, session.totp_at + 900_000);
-  if (req.method === "POST" && now >= writeUntil) {
+  if (req.method === "POST" && pathname !== "/api/admin/embedding/test" && now >= writeUntil) {
     return reply({ error: "step_up_required" }, 401);
   }
   const searchDb = env.SEARCH_DB;
@@ -267,9 +267,10 @@ export async function handleEmbeddingAdmin(
 
   if (pathname === "/api/admin/embedding/test") {
     const testStart = Date.now();
-    const steps: Array<{ at_ms: number; stage: string; status: "ok" | "warn" | "error"; detail: string }> = [];
+    const steps: Array<{ ts: number; at_ms: number; stage: string; status: "ok" | "warn" | "error"; detail: string }> = [];
     const logStep = (stage: string, status: "ok" | "warn" | "error", detail: string) => {
-      steps.push({ at_ms: Math.max(0, Date.now() - testStart), stage, status, detail });
+      const t = Date.now();
+      steps.push({ ts: t, at_ms: Math.max(0, t - testStart), stage, status, detail });
     };
 
     const profile = await searchDb.prepare(

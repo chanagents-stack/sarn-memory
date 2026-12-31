@@ -216,6 +216,7 @@ export async function submitReindex(
   let vectorAccepted = 0;
   let vectorReady = 0;
   let vectorFailed = 0;
+  const errorCodes = new Set<string>();
   if (mode === "missing" && selectedPaths.length === 0) {
     const rec = await reconcileCatalog(env, { prefix, maxDocuments: maxDocs, resetCursor: true });
     processed = rec.indexed;
@@ -230,18 +231,28 @@ export async function submitReindex(
           else if (res.vector_state === "failed") {
             if (attempt === 0) continue;
             vectorFailed++;
+            const docErr = await env.SEARCH_DB.prepare("SELECT last_error FROM documents WHERE path = ? AND state = 'active' LIMIT 1")
+              .bind(p)
+              .first<{ last_error: string | null }>()
+              .catch(() => null);
+            errorCodes.add(docErr?.last_error || "vector_embed_failed");
           }
           processed++;
           succeeded = true;
           break;
-        } catch {
-          if (attempt === 1) failed++;
+        } catch (err) {
+          if (attempt === 1) {
+            failed++;
+            const code = err instanceof Error ? err.message : "index_failed";
+            errorCodes.add(/^[a-z0-9_]+$/.test(code) ? code : "index_failed");
+          }
         }
       }
       if (!succeeded && failed === 0) failed++;
     }
   }
 
+  const sanitizedError = errorCodes.size > 0 ? Array.from(errorCodes).slice(0, 5).join(",") : null;
   const finalStatus =
     failed === 0 && vectorFailed === 0
       ? "succeeded"
@@ -249,9 +260,9 @@ export async function submitReindex(
         ? "partial"
         : "failed";
   await env.SEARCH_DB.prepare(
-    "UPDATE index_jobs SET status = ?, processed_count = ?, failed_count = ?, updated_at = ? WHERE job_id = ?",
+    "UPDATE index_jobs SET status = ?, processed_count = ?, failed_count = ?, sanitized_error = ?, updated_at = ? WHERE job_id = ?",
   )
-    .bind(finalStatus, processed, failed, Date.now(), jobId)
+    .bind(finalStatus, processed, failed, sanitizedError, Date.now(), jobId)
     .run();
 
   return {
@@ -265,6 +276,7 @@ export async function submitReindex(
       vector_accepted_count: vectorAccepted,
       vector_ready_count: vectorReady,
       vector_failed_count: vectorFailed,
+      ...(sanitizedError ? { sanitized_error: sanitizedError } : {}),
       estimated_tokens: estimatedTokens,
     },
   };
