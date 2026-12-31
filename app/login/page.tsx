@@ -4,6 +4,7 @@ import Link from "next/link";
 import Brand from "@/components/Brand";
 import Icon from "@/components/Icon";
 import s from "./login.module.css";
+import TeamOptions from "./TeamOptions";
 
 export const metadata: Metadata = {
   title: "บัญชีผู้ใช้",
@@ -43,6 +44,7 @@ export default function LoginPage() {
             <div className={s.planHead}><span>พื้นที่ของทีม</span></div>
             <h2>แยกคลังจริงจากพื้นที่ทดลอง</h2>
             <p>ทีมกำหนดสิทธิ์ให้แต่ละ Agent ตามหน้าที่ ส่วนผู้เยี่ยมชมทดลองเขียน Wiki ได้ด้วยข้อมูลตัวอย่าง</p>
+            <TeamOptions />
             <p className={s.planFoot}><Link href="/connect/">ดูแนวคิดการทำงาน →</Link></p>
           </aside>
         </div>

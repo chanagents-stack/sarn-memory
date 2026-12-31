@@ -246,12 +246,16 @@ export async function resolveActiveEmbeddingProvider(
   if (env.SEARCH_DB) {
     try {
       const profile = await env.SEARCH_DB.prepare(
-        "SELECT * FROM embedding_profiles WHERE enabled = 1 ORDER BY updated_at DESC LIMIT 1",
+        "SELECT * FROM embedding_profiles WHERE profile_id = 'default'",
       ).first<EmbeddingProfileRecord>();
       if (profile) {
-        if (profile.provider === "9router" && profile.base_url) {
+        if (!profile.enabled) return null;
+        if (profile.provider === "9router") {
+          const approved = validateApprovedBaseUrl(env.NINEROUTER_BASE_URL ?? "");
+          const stored = validateApprovedBaseUrl(profile.base_url ?? "");
+          if (!approved?.startsWith("https:") || stored !== approved || !env.NINEROUTER_EMBEDDING_KEY) return null;
           return new NineRouterEmbeddingProvider({
-            baseUrl: profile.base_url,
+            baseUrl: approved,
             apiKey: env.NINEROUTER_EMBEDDING_KEY,
             model: profile.model_id,
             dimensions: profile.expected_dimensions,
@@ -262,9 +266,10 @@ export async function resolveActiveEmbeddingProvider(
         if (profile.provider === "workers_ai" && env.AI) {
           return new WorkersAiEmbeddingProvider(env.AI, profile.model_id, profile.expected_dimensions);
         }
+        return null;
       }
     } catch {
-      // Fall through to env configuration if table is not initialized.
+      return null;
     }
   }
 

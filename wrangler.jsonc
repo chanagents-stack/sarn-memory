@@ -5,7 +5,8 @@
   "compatibility_date": "2025-05-01",
   "keep_vars": true,
   "d1_databases": [
-    { "binding": "KEY_DB", "database_name": "sarn-agent-keys", "database_id": "dbbe193f-7bb8-4634-9d05-9e56b61ac0f8" }
+    { "binding": "KEY_DB", "database_name": "sarn-agent-keys", "database_id": "dbbe193f-7bb8-4634-9d05-9e56b61ac0f8" },
+    { "binding": "SEARCH_DB", "database_name": "sarn-search-catalog", "database_id": "4f427e27-763e-41ef-936c-8776afa1db6d" }
   ],
   "observability": { "redact_query_string": true, "logs": { "enabled": true, "head_sampling_rate": 1, "invocation_logs": false, "persist": true } },
   "preview_urls": false,

@@ -9,6 +9,7 @@ const {
   WorkersAiEmbeddingProvider,
   runSyntheticEmbeddingTest,
   validateApprovedBaseUrl,
+  resolveActiveEmbeddingProvider,
 } = require("../.wrangler/rate-test/services/embedding.js");
 const { hybridSearch, findRelatedDocuments } = require("../.wrangler/rate-test/services/retrieval.js");
 const { reconcileCatalog } = require("../.wrangler/rate-test/worker.js");
@@ -37,6 +38,7 @@ test("M3: 9Router adapter validates SSRF URLs, ordering, dimensions, NaN, and sy
   // Mock 9Router returning out-of-order data[].index
   const mockFetch = async (url, init) => {
     assert.equal(init.redirect, "error");
+    assert.equal(new Headers(init.headers).get("authorization"), "Bearer fixture-key");
     if (String(url).endsWith("/models/embedding")) {
       return new Response(JSON.stringify({ data: [{ id: "bge-m3", dimensions: 4, owned_by: "9router" }] }), { status: 200 });
     }
@@ -55,7 +57,7 @@ test("M3: 9Router adapter validates SSRF URLs, ordering, dimensions, NaN, and sy
 
   const provider = new NineRouterEmbeddingProvider({
     baseUrl: "https://router.example/v1",
-    apiKey: "secret-gateway-key",
+    apiKey: "fixture-key",
     model: "bge-m3",
     dimensions: 4,
     fetchImpl: mockFetch,
@@ -113,6 +115,8 @@ test("M4 & M5: Hybrid RRF search, generation isolation, wiki_related, scoped rei
         TOTP_ACCOUNT_EMAIL: "admin@example.org",
         TOTP_SECRET_BASE32: "JBSWY3DPEHPK3PXP",
         SESSION_SECRET: "wave2-test-secret",
+        NINEROUTER_BASE_URL: "https://router.example/v1",
+        NINEROUTER_EMBEDDING_KEY: "synthetic-embedding-credential",
       },
     }),
   );
@@ -225,25 +229,58 @@ test("M4 & M5: Hybrid RRF search, generation isolation, wiki_related, scoped rei
   const profData = await getProf.json();
   assert.ok(profData.csrf);
 
-  const saveProf = await mf.dispatchFetch("https://local.test/api/admin/embedding/profile", {
-    method: "POST",
-    headers: {
-      ...cookie,
-      Origin: "https://local.test",
-      "Content-Type": "application/json",
-      "X-Sarn-CSRF": profData.csrf,
-    },
-    body: JSON.stringify({
-      provider: "9router",
-      base_url: "https://router.example/v1",
-      model_id: "bge-m3",
-      expected_dimensions: 1024,
-      enabled: false,
-      auto_index: false,
-    }),
-  });
+  assert.equal(profData.credential_configured, true);
+  assert.equal(profData.approved_base_url, "https://router.example/v1");
+  assert.doesNotMatch(JSON.stringify(profData), /synthetic-embedding-credential/);
+  const profile = {
+    provider: "9router", base_url: "https://router.example/v1", model_id: "bge-m3",
+    expected_dimensions: 1024, enabled: false,
+  };
+  const post = (fields, options = {}) => mf.dispatchFetch(
+    "https://local.test/api/admin/embedding/" + (options.route ?? "profile"), {
+      method:"POST", headers: {...cookie, Origin:"https://local.test",
+        "Content-Type":"application/json", "X-Sarn-CSRF":profData.csrf, ...options.headers},
+      body:JSON.stringify(fields),
+    });
+  assert.equal((await post({...profile,api_key:"fixture-must-not-persist"})).status,400);
+  assert.equal((await post({...profile,base_url:"https://other.example/v1"})).status,400);
+  assert.equal((await post(profile,{headers:{"X-Sarn-CSRF":"invalid"}})).status,403);
+  const old = Date.now() - 16 * 60_000;
+  const stale = await signToken({
+    sub:"admin@example.org",google_sub:"g-1",mfa_verified:true,totp_at:old,
+    iat:old,exp:Date.now()+60000,
+  },"wave2-test-secret");
+  assert.equal((await post(profile,{headers:{Cookie:"sarn_session="+stale}})).status,401);
+  const saveProf = await post(profile);
   assert.equal(saveProf.status, 200);
   const savedJson = await saveProf.json();
   assert.equal(savedJson.ok, true);
   assert.match(savedJson.generation, /9router:bge-m3:d1024/);
+  const stored=await searchDb.prepare("SELECT * FROM embedding_profiles WHERE profile_id='default'").first();
+  assert.equal(stored.credential_ref,"NINEROUTER_EMBEDDING_KEY");
+  assert.doesNotMatch(JSON.stringify(stored),/synthetic-embedding-credential|fixture-must-not-persist/);
+  const changed = await post({...profile,model_id:"another-model",expected_dimensions:4});
+  assert.equal(changed.status,200);
+  const reloaded=await (await mf.dispatchFetch("https://local.test/api/admin/embedding/profile",{headers:cookie})).json();
+  assert.equal(reloaded.profile.model_id,"another-model");
+  assert.equal(reloaded.profile.expected_dimensions,4);
+  assert.doesNotMatch(JSON.stringify(reloaded), /synthetic-embedding-credential/);
+  const off = await resolveActiveEmbeddingProvider({
+    SEARCH_DB: searchDb, NINEROUTER_BASE_URL: profile.base_url, NINEROUTER_EMBEDDING_MODEL: "fallback",
+    NINEROUTER_EMBEDDING_KEY: "synthetic-embedding-credential"
+  });
+  assert.equal(off,null);
+  await searchDb.prepare("UPDATE embedding_profiles SET base_url='https://old.example/v1' WHERE profile_id='default'").run();
+  assert.equal((await post({}, {route:"test"})).status,400);
+  let attempted=0;
+  const misplaced = await resolveActiveEmbeddingProvider({
+    SEARCH_DB:searchDb,NINEROUTER_BASE_URL:profile.base_url,NINEROUTER_EMBEDDING_KEY:"fixture",
+  }, async()=>{ attempted++; throw Error("unexpected outbound call"); });
+  assert.equal(misplaced,null);
+  await searchDb.prepare("UPDATE embedding_profiles SET enabled=1 WHERE profile_id='default'").run();
+  assert.equal(await resolveActiveEmbeddingProvider({
+    SEARCH_DB:searchDb,NINEROUTER_BASE_URL:profile.base_url,NINEROUTER_EMBEDDING_KEY:"fixture",
+  }, async()=>{ attempted++; throw Error("unexpected outbound call"); }),null);
+  assert.equal(attempted,0);
+
 });

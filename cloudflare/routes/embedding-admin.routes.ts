@@ -51,11 +51,12 @@ export async function handleEmbeddingAdmin(
   }
   if (!env.SEARCH_DB) return reply({ error: "search_db_not_bound" }, 503);
 
+  const approvedBaseUrl = validateApprovedBaseUrl(env.NINEROUTER_BASE_URL ?? "");
   const csrf = await hmacSign(`embedding:${session.sub}:${session.totp_at}`, env.SESSION_SECRET);
 
   if (pathname === "/api/admin/embedding/profile" && req.method === "GET") {
     const profile = await env.SEARCH_DB.prepare(
-      "SELECT * FROM embedding_profiles ORDER BY updated_at DESC LIMIT 1",
+      "SELECT * FROM embedding_profiles WHERE profile_id = 'default'",
     ).first<EmbeddingProfileRecord>();
     return reply({
       profile: profile
@@ -73,6 +74,7 @@ export async function handleEmbeddingAdmin(
           }
         : null,
       credential_configured: Boolean(env.NINEROUTER_EMBEDDING_KEY),
+      approved_base_url: approvedBaseUrl,
       workers_ai_bound: Boolean(env.AI),
       vectorize_bound: Boolean(env.WIKI_VECTORIZE),
       csrf,
@@ -102,6 +104,10 @@ export async function handleEmbeddingAdmin(
   }
 
   if (pathname === "/api/admin/embedding/profile") {
+    if (Object.keys(body).some(field => ![
+      "provider", "base_url", "model_id", "upstream_identity", "expected_dimensions",
+      "enabled", "auto_index", "daily_token_budget",
+    ].includes(field))) return reply({ error: "invalid_profile_fields" }, 400);
     const provider = body.provider === "workers_ai" ? "workers_ai" : body.provider === "9router" ? "9router" : null;
     if (!provider) return reply({ error: "invalid_provider" }, 400);
 
@@ -109,7 +115,12 @@ export async function handleEmbeddingAdmin(
     if (provider === "9router") {
       if (typeof body.base_url !== "string") return reply({ error: "invalid_base_url" }, 400);
       baseUrl = validateApprovedBaseUrl(body.base_url);
-      if (!baseUrl) return reply({ error: "invalid_base_url" }, 400);
+      if (!approvedBaseUrl || !approvedBaseUrl.startsWith("https:") || baseUrl !== approvedBaseUrl) {
+        return reply({ error: "base_url_not_approved" }, 400);
+      }
+      if (body.enabled === true && !env.NINEROUTER_EMBEDDING_KEY) {
+        return reply({ error: "credential_missing" }, 400);
+      }
     }
 
     const modelId = typeof body.model_id === "string" ? body.model_id.trim().slice(0, 120) : "";
@@ -122,15 +133,21 @@ export async function handleEmbeddingAdmin(
 
     const upstream =
       typeof body.upstream_identity === "string" ? body.upstream_identity.trim().slice(0, 120) : null;
+    if (provider === "workers_ai" && body.enabled === true && !env.AI) {
+      return reply({ error: "workers_ai_not_bound" }, 503);
+    }
     const enabled = body.enabled === true ? 1 : 0;
-    const autoIndex = body.auto_index === true ? 1 : 0;
+    const previous = await env.SEARCH_DB.prepare(
+      "SELECT auto_index, daily_token_budget FROM embedding_profiles WHERE profile_id = 'default'",
+    ).first<Pick<EmbeddingProfileRecord, "auto_index" | "daily_token_budget">>();
+    const autoIndex = typeof body.auto_index === "boolean" ? Number(body.auto_index) : previous?.auto_index ?? 0;
     const dailyBudget =
       typeof body.daily_token_budget === "number" &&
       Number.isInteger(body.daily_token_budget) &&
       body.daily_token_budget >= 1000 &&
       body.daily_token_budget <= 100_000_000
         ? body.daily_token_budget
-        : 500_000;
+        : previous?.daily_token_budget ?? 500_000;
 
     await env.SEARCH_DB.prepare(
       `INSERT INTO embedding_profiles(
@@ -177,9 +194,13 @@ export async function handleEmbeddingAdmin(
 
     try {
       if (profile.provider === "9router") {
-        if (!profile.base_url) return reply({ error: "invalid_base_url" }, 400);
+        const baseUrl = validateApprovedBaseUrl(profile.base_url ?? "");
+        if (!approvedBaseUrl?.startsWith("https:") || baseUrl !== approvedBaseUrl) {
+          return reply({ error: "base_url_not_approved" }, 400);
+        }
+        if (!env.NINEROUTER_EMBEDDING_KEY) return reply({ error: "credential_missing" }, 400);
         const adapter = new NineRouterEmbeddingProvider({
-          baseUrl: profile.base_url,
+          baseUrl,
           apiKey: env.NINEROUTER_EMBEDDING_KEY,
           model: profile.model_id,
           dimensions: profile.expected_dimensions,
@@ -193,8 +214,9 @@ export async function handleEmbeddingAdmin(
       const adapter = new WorkersAiEmbeddingProvider(env.AI, profile.model_id, profile.expected_dimensions);
       return reply(await runSyntheticEmbeddingTest(adapter));
     } catch (err) {
-      const code = err instanceof Error ? err.message : "provider_test_failed";
-      return reply({ ok: false, error: code.slice(0, 80) }, 502);
+      const code = err instanceof Error ? err.message : "";
+      const known = /^(?:provider_http_[1-5][0-9]{2}|invalid_embedding_response|invalid_embedding_index|embedding_dimension_mismatch|embedding_cardinality_mismatch|embedding_non_finite_value|embedding_dimensions_unsupported)$/.test(code);
+      return reply({ ok: false, error: known ? code : "provider_test_failed" }, 502);
     }
   }
 

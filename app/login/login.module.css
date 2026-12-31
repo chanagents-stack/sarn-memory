@@ -293,6 +293,31 @@
   color: #d6f58c;
 }
 
+.teamOption {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 20px;
+  padding: 12px 14px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 13px;
+  color: var(--accent-soft);
+  text-decoration: none;
+}
+
+.teamOption:hover,
+.teamOption:focus-visible {
+  background: rgba(255, 255, 255, 0.09);
+}
+
+.teamOption small {
+  display: block;
+  margin-top: 3px;
+  color: #c5ccbc;
+  font-size: 12px;
+}
+
 .planFoot {
   margin: 16px 0 0;
   color: #858d7e;

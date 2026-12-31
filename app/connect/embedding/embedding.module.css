@@ -1,0 +1,19 @@
+.page { width: min(100% - 2rem, 760px); margin: 3rem auto 5rem; }
+.page nav { font-size: .9rem; }
+.page h1 { margin: 1rem 0 .4rem; font-size: clamp(1.8rem, 5vw, 2.8rem); }
+.status { display: grid; grid-template-columns: repeat(auto-fit, minmax(155px, 1fr)); gap: 1rem; }
+.status div, .card { border: 1px solid color-mix(in srgb, currentColor 24%, transparent); border-radius: 14px; padding: 1rem; }
+.status dd { margin: .25rem 0 0; font-weight: 600; }
+.card { margin-top: 1rem; padding: clamp(1rem, 4vw, 1.5rem); }
+.card h2 { margin: 0 0 1rem; }
+.card fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
+.card label { display: grid; gap: .35rem; margin: 0 0 1rem; }
+.card input:not([type=checkbox]), .card select { width: 100%; padding: .55rem .65rem; font: inherit; color: inherit; background: transparent; border: 1px solid currentColor; border-radius: 7px; }
+.card select option { color: CanvasText; background: Canvas; }
+.fields, .actions { display: flex; flex-wrap: wrap; gap: .7rem; }
+.fields label:first-child { flex: 2 1 240px; }
+.fields label:last-child { flex: 1 1 110px; }
+.card .checkbox { display: flex; align-items: flex-start; }
+.card button { padding: .55rem .8rem; font: inherit; border: 1px solid currentColor; border-radius: 7px; cursor: pointer; }
+.card button:disabled { opacity: .55; cursor: default; }
+.error { border-inline-start: 4px solid #d65545; padding-inline-start: .75rem; }

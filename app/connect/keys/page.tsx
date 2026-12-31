@@ -224,7 +224,7 @@ function KeyManager() {
   }
 
   if (access !== "ready") return <main className={s.page}>
-    <nav><Link href="/connect/">แนวคิดการทำงาน</Link> / API Keys</nav>
+    <nav><Link href="/connect/">แนวคิดการทำงาน</Link> / API Keys · <Link href="/connect/embedding/">โมเดล Embedding</Link></nav>
     <div className={s.heading}><div><h1>จัดการ API Key</h1>
       <p role="status">{access === "loading" ? "กำลังตรวจสอบสิทธิ์…" : access === "error" ? "โหลดรายการไม่ได้ กรุณาลองใหม่" :
         access === "denied" ? "บัญชีนี้ไม่มีสิทธิ์จัดการคีย์" : "กรุณายืนยันตัวตนด้วยบัญชีผู้ดูแล"}</p></div>
@@ -249,7 +249,7 @@ function KeyManager() {
     : "L1";
 
   return <main className={s.page}>
-    <nav aria-label="ตำแหน่งหน้า"><Link href="/connect/">แนวคิดการทำงาน</Link> / API Keys</nav>
+    <nav aria-label="ตำแหน่งหน้า"><Link href="/connect/">แนวคิดการทำงาน</Link> / API Keys · <Link href="/connect/embedding/">โมเดล Embedding</Link></nav>
     <div className={s.heading}>
       <div><h1>จัดการ API Key</h1><p>กำหนดและปรับระดับสิทธิ์ของแต่ละ Agent (L1–L4, Add-ons, และโฟลเดอร์ที่อนุญาต)</p></div>
       <button className={s.primary} onClick={() => open("create")}><Icon name="plus" /> สร้าง API Key</button>
