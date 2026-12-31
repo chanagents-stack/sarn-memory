@@ -107,6 +107,7 @@ test("SARN OAuth lifecycle, scope isolation, revocation and legacy compatibility
   const path = "/oauth/authorize?" + new URLSearchParams(params);
   await check(await send(path.replace("S256", "plain")), 400);
   const form = await check(await send(path));
+  assert.equal(form.headers.get("referrer-policy"), "origin");
   const cookie = form.headers.get("set-cookie").split(";")[0],
     nonce = (await form.text()).match(/name="nonce" value="([^"]+)"/)[1];
   const grant = (fields = {}, origin = base) =>
@@ -125,6 +126,7 @@ test("SARN OAuth lifecycle, scope isolation, revocation and legacy compatibility
         ...fields,
       }).toString(),
     });
+  await check(await grant({}, "null"), 403);
   await check(await grant({}, "https://example.org"), 403);
   await check(await grant({ nonce: "wrong" }), 403);
   await check(await grant({ permission: "edit" }), 403);

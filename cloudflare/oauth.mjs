@@ -74,6 +74,9 @@ async function authorize(req, env) {
       {
         headers: {
           ...secure,
+          // HTML form POST must send the same-origin Origin header.
+          // Send only the origin as Referer (never the OAuth query string).
+          "Referrer-Policy": "origin",
           "Content-Type": "text/html; charset=utf-8",
           "Set-Cookie":
             cookie +
