@@ -1,14 +1,32 @@
-import type { AuthResult, Env, KeyScope, SessionPayload } from "../types";
+import type { AuthResult, Env, KeyScope, RolePreset, SessionPayload } from "../types";
 import { parseAgentId, listEnv } from "../middleware/path-guard";
 import { overloaded } from "../middleware/rate-observe";
 import { BodyTooLarge, readBoundedJson } from "../middleware/body";
 import { hmacSign, randomToken, sha256Base64Url, timingSafeEqual } from "../security/crypto-totp";
+import {
+  ADDON_CAPABILITIES,
+  isValidPreset,
+  parseAllowedPrefixes,
+  presetToLegacyScope,
+} from "../policy/rbac";
+import { normalizeFolderPrefix } from "../policy/access";
 
 type Row = {
-  id: string; agent: string; scope: KeyScope; expires_at: number;
-  revoked_at: number | null; last_used: number | null;
+  id: string;
+  agent: string;
+  scope: KeyScope;
+  role_preset?: RolePreset | null;
+  capabilities_json?: string | null;
+  allowed_prefixes_json?: string | null;
+  policy_version?: number;
+  label?: string | null;
+  owner_label?: string | null;
+  expires_at: number;
+  revoked_at: number | null;
+  last_used: number | null;
 };
-const fields = "id,agent,scope,created_at,created_by,expires_at,last_used,revoked_at,revoked_by,replaces";
+const fields =
+  "id,agent,scope,role_preset,capabilities_json,allowed_prefixes_json,policy_version,label,owner_label,created_at,created_by,expires_at,last_used,revoked_at,revoked_by,replaces";
 const keyId = /^[A-Za-z0-9_-]{16}$/;
 const tokenFormat = /^sarn_v1_([A-Za-z0-9_-]{16})\.([A-Za-z0-9_-]{43})$/;
 
@@ -30,8 +48,12 @@ export async function managedAuth(request: Request, env: Env, token: string): Pr
   if (!db) return denied(503);
   if (await overloaded(env, "key-lookup")) return denied(429);
   try {
-    const row = await db.prepare("SELECT agent,scope,last_used,expires_at,revoked_at FROM agent_keys WHERE id=? AND digest=?")
-      .bind(match[1], await sha256Base64Url(token)).first<Row>();
+    const row = await db
+      .prepare(
+        "SELECT agent,scope,role_preset,capabilities_json,allowed_prefixes_json,label,last_used,expires_at,revoked_at FROM agent_keys WHERE id=? AND digest=?",
+      )
+      .bind(match[1], await sha256Base64Url(token))
+      .first<Row>();
     const now = Date.now();
     const claimed = request.headers.get("X-Sarn-Agent-Id");
     if (!row || row.revoked_at !== null || row.expires_at <= now ||
@@ -41,7 +63,27 @@ export async function managedAuth(request: Request, env: Env, token: string): Pr
       await db.prepare("UPDATE agent_keys SET last_used=? WHERE id=? AND revoked_at IS NULL AND (last_used IS NULL OR last_used<?)")
         .bind(now, match[1], now - 60000).run();
     }
-    return { ok: true, actor: row.agent, role: "agent", scope: row.scope };
+    let parsedCaps: string[] | undefined;
+    if (row.capabilities_json) {
+      try {
+        const parsed = JSON.parse(row.capabilities_json);
+        if (Array.isArray(parsed)) parsedCaps = parsed.filter((c): c is string => typeof c === "string");
+      } catch {
+        // fail closed
+      }
+    }
+    const allowedPrefixes = parseAllowedPrefixes(row.allowed_prefixes_json);
+    return {
+      ok: true,
+      actor: row.agent,
+      role: "agent",
+      scope: row.scope,
+      ...(row.role_preset && isValidPreset(row.role_preset) ? { preset: row.role_preset } : {}),
+      ...(parsedCaps ? { capabilities: parsedCaps } : {}),
+      ...(allowedPrefixes.length > 0 ? { allowedPrefixes } : {}),
+      keyId: match[1],
+      ...(row.label ? { label: row.label } : {}),
+    };
   } catch {
     console.warn("managed_key_lookup_failed");
     return denied(503);
@@ -78,7 +120,7 @@ export async function manageKeys(req: Request, env: Env, session: SessionPayload
     }
     const input = await readBoundedJson(req, 4096);
     if (!input || typeof input !== "object") return reply({ error: "invalid_body" }, 400);
-    const { action, id, agent, scope, days } = input as Record<string, unknown>;
+    const { action, id, agent, scope, days, role_preset, addons, allowed_prefixes, label } = input as Record<string, unknown>;
     if (action !== "create" && (typeof id !== "string" || !keyId.test(id))) return reply({ error: "invalid_id" }, 400);
     if (action === "revoke") {
       const result = await db.prepare("UPDATE agent_keys SET revoked_at=?,revoked_by=? WHERE id=? AND revoked_at IS NULL")
@@ -90,17 +132,72 @@ export async function manageKeys(req: Request, env: Env, session: SessionPayload
     const secret = "sarn_v1_" + newId + "." + randomToken(32);
     const digest = await sha256Base64Url(secret);
     const expiry = now + days * 86400000;
-    const insert = "INSERT INTO agent_keys(id,digest,created_at,created_by,expires_at,agent,scope,replaces) ";
+    const insert =
+      "INSERT INTO agent_keys(id,digest,created_at,created_by,expires_at,agent,scope,role_preset,capabilities_json,allowed_prefixes_json,policy_version,label,owner_label,replaces) ";
     if (action === "rotate") {
       const result = await db.prepare(insert +
-        "SELECT ?,?,?,?,?,agent,scope,id FROM agent_keys WHERE id=? AND revoked_at IS NULL AND expires_at>? " +
+        "SELECT ?,?,?,?,?,agent,scope,role_preset,capabilities_json,allowed_prefixes_json,policy_version,label,owner_label,id FROM agent_keys WHERE id=? AND revoked_at IS NULL AND expires_at>? " +
         "AND NOT EXISTS (SELECT 1 FROM agent_keys WHERE replaces=? AND revoked_at IS NULL AND expires_at>?)")
         .bind(newId, digest, now, session.sub, expiry, String(id), now, String(id), now).run();
       if (!result.meta.changes) return reply({ error: "key_changed" }, 409);
     } else if (action === "create" && typeof agent === "string" && parseAgentId(agent) === agent &&
-        agent !== "broadcast" && typeof scope === "string" && ["read","edit","ingest"].includes(scope)) {
-      await db.prepare(insert + "VALUES (?,?,?,?,?,?,?,NULL)")
-        .bind(newId, digest, now, session.sub, expiry, agent, scope).run();
+        agent !== "broadcast") {
+      let resolvedScope: KeyScope | null = null;
+      let resolvedPreset: RolePreset | null = null;
+      if (role_preset !== undefined && role_preset !== null) {
+        if (!isValidPreset(role_preset)) return reply({ error: "invalid_role_preset" }, 400);
+        resolvedPreset = role_preset;
+        resolvedScope = presetToLegacyScope(role_preset);
+      } else if (typeof scope === "string" && ["read", "edit", "ingest"].includes(scope)) {
+        resolvedScope = scope as KeyScope;
+      } else {
+        return reply({ error: "invalid_request" }, 400);
+      }
+
+      let capsJson: string | null = null;
+      if (addons !== undefined && addons !== null) {
+        if (!Array.isArray(addons)) return reply({ error: "invalid_addons" }, 400);
+        const validAddons: string[] = [];
+        for (const a of addons) {
+          if (typeof a !== "string" || !(ADDON_CAPABILITIES as readonly string[]).includes(a)) {
+            return reply({ error: "invalid_addons" }, 400);
+          }
+          if (!validAddons.includes(a)) validAddons.push(a);
+        }
+        capsJson = JSON.stringify(validAddons);
+      }
+
+      let prefixesJson: string | null = null;
+      if (allowed_prefixes !== undefined && allowed_prefixes !== null) {
+        if (!Array.isArray(allowed_prefixes) || allowed_prefixes.length > 20) {
+          return reply({ error: "invalid_allowed_prefixes" }, 400);
+        }
+        const normPrefixes: string[] = [];
+        for (const p of allowed_prefixes) {
+          const norm = typeof p === "string" ? normalizeFolderPrefix(p) : null;
+          if (!norm) return reply({ error: "invalid_allowed_prefixes" }, 400);
+          if (!normPrefixes.includes(norm)) normPrefixes.push(norm);
+        }
+        prefixesJson = JSON.stringify(normPrefixes);
+      }
+
+      const safeLabel = typeof label === "string" ? label.trim().slice(0, 80) || null : null;
+      await db.prepare(insert + "VALUES (?,?,?,?,?,?,?,?,?,?,2,?,?,NULL)")
+        .bind(
+          newId,
+          digest,
+          now,
+          session.sub,
+          expiry,
+          agent,
+          resolvedScope,
+          resolvedPreset,
+          capsJson,
+          prefixesJson,
+          safeLabel,
+          session.name || null,
+        )
+        .run();
     } else return reply({ error: "invalid_request" }, 400);
     return reply({ id: newId, secret }, 201);
   } catch (error) {

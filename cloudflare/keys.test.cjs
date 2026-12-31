@@ -198,11 +198,12 @@ test("create, scope, rotate, revoke and expire without exposing material", async
   assert.equal((await use("legacy")).status,401);
 });
 test("editor and ingest restrictions, no shared key fallback during D1 outage", async () => {
-  const { env, post, use } = await fixture();
+  const { env, post, use, send } = await fixture();
   const key = async scope => (await (await post({...create,scope})).json()).secret;
   const editor = await key("edit"), ingest = await key("ingest");
   const input = {filename:"x",content:"hello"};
-  assert.equal((await use(editor,"/api/wiki/test.md","PUT",input)).status,200);
+  assert.equal((await use(editor,"/api/wiki/test.md","PUT",input)).status,428);
+  assert.equal((await send("/api/wiki/test.md",{Authorization:"Bearer "+editor,"If-None-Match":"*"},"PUT",input)).status,200);
   assert.equal((await use(editor,"/api/agents/send","POST",input)).status,403);
   assert.equal((await use(ingest,"/api/wiki/index")).status,403);
   assert.equal((await use(ingest,"/api/memory/ingest","POST",{...input,assign_to_agent:"demo"})).status,403);
@@ -210,4 +211,14 @@ test("editor and ingest restrictions, no shared key fallback during D1 outage", 
   env.KEY_DB = undefined;
   assert.equal((await use(ingest)).status,503);
   assert.equal((await use("legacy","/api/wiki/index")).status,401);
+});
+
+test("MFA and authenticated data fail closed on D1 outage", async()=>{
+  const {env,cookie,send}=await fixture();
+  env.KEY_DB={prepare(){throw Error("unavailable")}};
+  for(const path of ["/api/admin/keys","/api/auth/me","/api/wiki/index"]){
+    const res=await send(path,cookie);
+    assert.ok(res.status>=500);
+    assert.doesNotMatch(await res.text(),/unavailable|admin@example/);
+  }
 });

@@ -108,7 +108,7 @@ Cookie เป็น `HttpOnly; SameSite=Lax; Path=/` และจะเพิ่
 | `GET` | `/api/wiki/index` | ดึง `wiki/index.md` + ตัวอย่าง Inbox |
 | `GET` | `/api/wiki/:path` | อ่านไฟล์ Markdown พร้อม `etag` |
 | `GET` | `/api/wiki/AGENTS.md` | ทุกคีย์ Agent ที่มีสิทธิ์ read หรือ edit อ่านได้ ห้ามเขียน |
-| `PUT` | `/api/wiki/:path` | เขียน/แก้ไขหน้า Wiki ทั่วไป ยกเว้น AGENTS.md และ log.md รองรับ `If-Match` และเขียน `wiki/log.md` อัตโนมัติ |
+| `PUT` | `/api/wiki/:path` | เขียน/แก้ไขหน้า Wiki ทั่วไป ยกเว้น AGENTS.md และ log.md บังคับ `If-Match` เมื่อแก้ไข หรือ `If-None-Match: *` เมื่อสร้าง และเขียน `wiki/log.md` อัตโนมัติ |
 | `POST` | `/api/memory/ingest` | เก็บไฟล์ต้นทางลง `raw/` และสร้างงานใน Inbox ให้ Agent ได้ |
 | `POST` | `/api/agents/register` | ลงทะเบียน Agent และสร้าง `wiki/agents/<id>.md` |
 | `POST` | `/api/agents/send` | ส่งข้อความ/สั่งงานไปยัง Agent อื่นหรือ `broadcast` |
@@ -166,26 +166,11 @@ BASE=https://sarn-memory.<subdomain>.workers.dev
 # 0. ตรวจสถานะ (ไม่ต้องมี token)
 curl "$BASE/api/health"
 
-# 1. ลงทะเบียน Agent
-curl -X POST "$BASE/api/agents/register" \
-  -H "Authorization: Bearer $SARN_AGENT_KEY" \
-  -H "X-Sarn-Agent-Id: research-01" \
-  -H "Content-Type: application/json" \
-  -d '{"name":"Research Specialist","model":"claude-3-7-sonnet","capabilities":["ingest","summarize","citation-check"]}'
+# 1. ตรวจคีย์ราย Agent ที่มีสิทธิ์อ่านและดูสารบัญ
+curl "$BASE/api/auth/me" -H "Authorization: Bearer $SARN_AGENT_KEY"
+curl "$BASE/api/wiki/index" -H "Authorization: Bearer $SARN_AGENT_KEY"
 
-# 2. Ingest ไฟล์ต้นทางและสั่งงาน Agent
-curl -X POST "$BASE/api/memory/ingest" \
-  -H "Authorization: Bearer $SARN_AGENT_KEY" \
-  -H "X-Sarn-Agent-Id: planner-01" \
-  -H "Content-Type: application/json" \
-  -d '{"filename":"agent-protocol-draft.md","content":"# Draft Protocol\n...","assign_to_agent":"research-01","note":"สกัด Concept หลัก"}'
-
-# 3. อ่าน Inbox
-curl "$BASE/api/agents/inbox" \
-  -H "Authorization: Bearer $SARN_AGENT_KEY" \
-  -H "X-Sarn-Agent-Id: research-01"
-
-# 4. ล็อกอิน Google (เปิดในเบราว์เซอร์)
+# 2. ล็อกอิน Google (เปิดในเบราว์เซอร์)
 #    $BASE/api/auth/google?next=/connect/
 #    หลัง callback กรอกรหัส 6 หลักที่ /connect/
 #    ตรวจสอบเซสชัน:
@@ -205,7 +190,7 @@ curl "$BASE/api/auth/me" -b cookies.txt
 
 - หน้าเว็บทั้งหมดเป็น static export — การแก้ไขในหน้า Wiki เดโมใน `/wiki/` ยังอยู่ในหน่วยความจำของเบราว์เซอร์เท่านั้น ยังไม่ได้ผูกกับ Agent API
 - ก่อน deploy ให้ผูก KEY_DB และรัน cloudflare/agent-keys.sql กับ cloudflare/auth-state.sql ใน D1 ฐานเดียวกัน
-- `wiki/log.md` เขียนแบบ read-modify-write — เหมาะกับงาน Agent ปริมาณน้อยถึงกลาง
+- `wiki/log.md` เป็นมุมมอง Markdown ที่อัปเดตด้วยเงื่อนไข ETag โดยเก็บแต่ละเหตุการณ์แยกที่ `_events/`
 - D1 เก็บขั้นเวลา TOTP ที่ใช้แล้ว จำนวนครั้งที่ตรวจต่อบัญชี (8 ครั้งต่อ 5 นาที รีเซ็ตเมื่อสำเร็จ) และ session ที่ถูกเพิกถอน
 ## การแยกสิทธิ์และข้อจำกัดคำขอ
 
@@ -230,7 +215,7 @@ curl "$BASE/api/auth/me" -b cookies.txt
 - 100 ครั้งต่อกลุ่มสำหรับ health, เริ่มล็อกอิน, callback ที่ผ่านการตรวจ state, อ่าน API ของ Agent และอ่าน API ของผู้ใช้
 - 30 ครั้งต่อกลุ่มสำหรับตรวจ MFA หลังตรวจ session, เขียน API ของ Agent และเขียน API ของผู้ใช้
 
-Agent ทุกตัวใช้โควตาร่วมกัน คำขอที่เกินเกณฑ์ได้ 429 พร้อม Retry-After 10 วินาที ให้ดู burst_guard ที่ blocked=true และแยกตาม key หากพบ burst_guard_error ระบบจะใช้การตรวจสิทธิ์ปกติและไม่บล็อกจากตัวนับนี้ หากกระทบการใช้งานให้ตั้ง BURST_MODE เป็น off แล้ว deploy อีกครั้ง
+Agent ทุกตัวใช้โควตาร่วมกัน คำขอที่เกินเกณฑ์ได้ 429 พร้อม Retry-After 10 วินาที ให้ดู burst_guard ที่ blocked=true และแยกตาม key หากพบ burst_guard_error ระบบปฏิเสธ login, callback, MFA และ key lookup ส่วน read/write ทั่วไปยังต้องผ่านการตรวจสิทธิ์ หากกระทบการใช้งานให้ตั้ง BURST_MODE เป็น off แล้ว deploy อีกครั้ง
 
 ### การวัดและจำกัดราย IP
 
@@ -240,8 +225,8 @@ Agent ทุกตัวใช้โควตาร่วมกัน คำข�
 
 | โหมด | /api/auth/* | API อื่นรวม health และ Agent |
 | --- | --- | --- |
-| observe (เริ่มต้น) | วัดผล | วัดผล |
-| auth | บังคับใช้ | วัดผล |
+| observe | วัดผล | วัดผล |
+| auth (candidate) | บังคับใช้ | วัดผล |
 | enforce | บังคับใช้ | บังคับใช้ |
 | off | ปิด | ปิด |
 
@@ -249,5 +234,5 @@ Agent ทุกตัวใช้โควตาร่วมกัน คำข�
 
 ตรวจ rate_shadow แยกตาม scope และสัดส่วน would_limit=true ในช่วงใช้งานสูงสุดก่อนปรับเกณฑ์และเปิด auth แล้วจึงเปิด enforce ข้อมูล agent เป็นส่วนย่อยของ api ที่วัดซ้ำหลังยืนยันตัวตนในโหมด observe และ auth อย่านำยอดมาบวกกัน เฝ้าดูปริมาณ log เพราะโหมดวัดผลบันทึกทุกคำขอ
 
-เมื่อเกินเกณฑ์จะได้ 429 พร้อม Retry-After 60 วินาที ตรวจ rate_blocked และย้อนเป็น observe หากกระทบผู้ใช้จริง ใช้ off เพื่อหยุดการนับและ log ของ middleware หากพบ rate_skipped หรือ rate_shadow_error ให้ตรวจ binding และ CF-Connecting-IP ระบบจะตรวจสิทธิ์ตามปกติแม้ตัวจำกัดใช้งานไม่ได้
+เมื่อเกินเกณฑ์จะได้ 429 พร้อม Retry-After 60 วินาที ตรวจ rate_blocked และย้อนเป็น observe หากกระทบผู้ใช้จริง ใช้ off เพื่อหยุดการนับและ log ของ middleware หากพบ rate_skipped หรือ rate_shadow_error ให้ตรวจ binding และ CF-Connecting-IP เมื่อบังคับใช้กับ auth และ admin ระบบปฏิเสธคำขอถ้าตัวจำกัดไม่พร้อม
 

@@ -1,0 +1,249 @@
+"use strict";
+const { test } = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const { Miniflare, convertV4MiniflareOptions } =
+  require("node:module").createRequire(require.resolve("wrangler"))("miniflare");
+const {
+  NineRouterEmbeddingProvider,
+  WorkersAiEmbeddingProvider,
+  runSyntheticEmbeddingTest,
+  validateApprovedBaseUrl,
+} = require("../.wrangler/rate-test/services/embedding.js");
+const { hybridSearch, findRelatedDocuments } = require("../.wrangler/rate-test/services/retrieval.js");
+const { reconcileCatalog } = require("../.wrangler/rate-test/worker.js");
+const { signToken } = require("../.wrangler/rate-test/security/crypto-totp.js");
+
+async function execSchema(db, sqlPath) {
+  const raw = fs.readFileSync(sqlPath, "utf8");
+  const cleaned = raw
+    .split(/\r?\n/)
+    .filter((line) => !line.trim().startsWith("--"))
+    .join(" ")
+    .replace(/\s+/g, " ")
+    .replaceAll("; ", ";\n")
+    .trim();
+  await db.exec(cleaned);
+}
+
+test("M3: 9Router adapter validates SSRF URLs, ordering, dimensions, NaN, and synthetic consistency", async () => {
+  // SSRF / invalid URL rejection
+  assert.equal(validateApprovedBaseUrl("http://169.254.169.254/latest"), null);
+  assert.equal(validateApprovedBaseUrl("https://10.0.0.5/v1"), null);
+  assert.equal(validateApprovedBaseUrl("https://user:pass@router.example/v1"), null);
+  assert.equal(validateApprovedBaseUrl("http://router.example/v1"), null);
+  assert.equal(validateApprovedBaseUrl("https://router.example/v1/"), "https://router.example/v1");
+
+  // Mock 9Router returning out-of-order data[].index
+  const mockFetch = async (url, init) => {
+    assert.equal(init.redirect, "error");
+    if (String(url).endsWith("/models/embedding")) {
+      return new Response(JSON.stringify({ data: [{ id: "bge-m3", dimensions: 4, owned_by: "9router" }] }), { status: 200 });
+    }
+    const req = JSON.parse(init.body);
+    return new Response(
+      JSON.stringify({
+        data: [
+          { index: 1, embedding: [0.5, 0.5, 0.5, 0.5] },
+          { index: 0, embedding: [0.5, 0.5, 0.5, 0.5] },
+        ],
+        model: req.model,
+      }),
+      { status: 200 },
+    );
+  };
+
+  const provider = new NineRouterEmbeddingProvider({
+    baseUrl: "https://router.example/v1",
+    apiKey: "secret-gateway-key",
+    model: "bge-m3",
+    dimensions: 4,
+    fetchImpl: mockFetch,
+  });
+
+  const models = await provider.discoverModels();
+  assert.equal(models[0].id, "bge-m3");
+
+  const testRes = await runSyntheticEmbeddingTest(provider);
+  assert.equal(testRes.ok, true);
+  assert.equal(testRes.dimensions, 4);
+  assert.equal(testRes.consistency_cosine, 1);
+
+  // Reject NaN values
+  const nanProvider = new NineRouterEmbeddingProvider({
+    baseUrl: "https://router.example/v1",
+    model: "bge-m3",
+    dimensions: 4,
+    fetchImpl: async () =>
+      new Response(JSON.stringify({ data: [{ index: 0, embedding: [1, Number.NaN, 0, 0] }] }), { status: 200 }),
+  });
+  await assert.rejects(() => nanProvider.embed(["hello"], "query"), /embedding_non_finite_value/);
+
+  // Reject > 1536 dims (Vectorize platform limit)
+  assert.throws(
+    () => new NineRouterEmbeddingProvider({ baseUrl: "https://router.example/v1", model: "large", dimensions: 3072 }),
+    /unsupported_dimensions/,
+  );
+
+  // Workers AI fallback adapter
+  const wai = new WorkersAiEmbeddingProvider(
+    { async run() { return { data: [[0.1, 0.2, 0.3, 0.4]] }; } },
+    "@cf/baai/bge-m3",
+    4,
+  );
+  const waiVecs = await wai.embed(["test"], "document");
+  assert.equal(waiVecs[0].length, 4);
+});
+
+test("M4 & M5: Hybrid RRF search, generation isolation, wiki_related, scoped reindex jobs, and embedding admin", async (t) => {
+  const mf = new Miniflare(
+    convertV4MiniflareOptions({
+      modules: true,
+      scriptPath: ".wrangler/oauth-dist/oauth.js",
+      compatibilityDate: "2025-05-01",
+      kvNamespaces: ["OAUTH_KV"],
+      r2Buckets: ["WIKI_BUCKET"],
+      d1Databases: ["KEY_DB", "SEARCH_DB"],
+      bindings: {
+        RATE_MODE: "off",
+        SEARCH_CATALOG: "true",
+        SEARCH_VECTOR: "true",
+        ALLOWED_EMAILS: "admin@example.org",
+        KEY_ADMIN_EMAILS: "admin@example.org",
+        TOTP_ACCOUNT_EMAIL: "admin@example.org",
+        TOTP_SECRET_BASE32: "JBSWY3DPEHPK3PXP",
+        SESSION_SECRET: "wave2-test-secret",
+      },
+    }),
+  );
+  t.after(() => mf.dispose());
+
+  const bucket = await mf.getR2Bucket("WIKI_BUCKET");
+  const searchDb = await mf.getD1Database("SEARCH_DB");
+  const keyDb = await mf.getD1Database("KEY_DB");
+  await execSchema(searchDb, "cloudflare/search-catalog.sql");
+  await execSchema(keyDb, "cloudflare/agent-keys.sql");
+  await execSchema(keyDb, "cloudflare/auth-state.sql");
+
+  await bucket.put(
+    "wiki/notes/agent-memory.md",
+    "---\ntitle: Agent Memory\ntags: [memory, mcp]\n---\n# Agent Memory\n\nSee [[concepts/hybrid-search]] and `[[notes/code-only]]`.",
+  );
+  await bucket.put(
+    "wiki/concepts/hybrid-search.md",
+    "---\ntitle: Hybrid Search\ntags: [memory, vector]\n---\n# Hybrid Search\n\nCombines FTS5 and semantic embeddings.",
+  );
+  await bucket.put("wiki/notes/code-only.md", "# Code Only\n\nShould not match code-block wikilink.");
+
+  const baseEnv = {
+    WIKI_BUCKET: bucket,
+    SEARCH_DB: searchDb,
+    WIKI_PREFIX: "wiki/",
+    SEARCH_CATALOG: "true",
+    SEARCH_VECTOR: "true",
+    AI: { async run() { return { data: [[0.5, 0.5, 0.5, 0.5]] }; } },
+  };
+  await reconcileCatalog(baseEnv);
+
+  const hybridDoc = await searchDb.prepare("SELECT doc_id FROM documents WHERE path = 'concepts/hybrid-search.md'").first();
+  const activeGen = "workers_ai:@cf-baai-bge-m3:d1024:md-v1";
+  const mockVectorize = {
+    async upsert() {},
+    async deleteByIds() {},
+    async query() {
+      return {
+        matches: [
+          { id: "v1", score: 0.95, metadata: { doc_id: hybridDoc.doc_id, generation: activeGen, visibility: "shared" } },
+          // Stale generation vector MUST be ignored.
+          { id: "v2", score: 0.99, metadata: { doc_id: "nonexistent", generation: "old-gen", visibility: "shared" } },
+        ],
+      };
+    },
+  };
+
+  // Use 4-dim Workers AI profile in D1 to match mock AI output
+  await searchDb
+    .prepare(
+      "INSERT INTO embedding_profiles(profile_id,provider,model_id,expected_dimensions,enabled,updated_by,updated_at) VALUES('default','workers_ai','@cf/baai/bge-m3',4,1,'admin@example.org',1)",
+    )
+    .run();
+
+  const envWithVec = {
+    ...baseEnv,
+    WIKI_VECTORIZE: {
+      ...mockVectorize,
+      async query() {
+        return {
+          matches: [
+            { id: "v1", score: 0.95, metadata: { doc_id: hybridDoc.doc_id, generation: "workers_ai:-cf-baai-bge-m3:d4:md-v1", visibility: "shared" } },
+          ],
+        };
+      },
+    },
+  };
+
+  const principal = { actor: "dot", role: "agent", scope: "read" };
+  const hyb = await hybridSearch(envWithVec, principal, { query: "semantic embeddings", mode: "hybrid", limit: 5 });
+  assert.equal(hyb.ok, true);
+  assert.equal(hyb.data.mode_used, "hybrid");
+  assert.equal(hyb.data.degraded, false);
+  assert.equal(hyb.data.hits[0].path, "concepts/hybrid-search.md");
+  assert.ok(hyb.data.hits[0].matched_by.includes("vector"));
+
+  // Graceful degradation when embedding provider throws
+  const degradedRes = await hybridSearch(
+    { ...envWithVec, AI: { async run() { throw new Error("provider_down"); } } },
+    principal,
+    { query: "semantic embeddings", mode: "hybrid", limit: 5 },
+  );
+  assert.equal(degradedRes.ok, true);
+  assert.equal(degradedRes.data.mode_used, "keyword");
+  assert.equal(degradedRes.data.degraded, true);
+
+  // wiki_related finds wikilink + shared tags, ignores code-block wikilink
+  const rel = await findRelatedDocuments(baseEnv, principal, { path: "notes/agent-memory.md" });
+  assert.equal(rel.ok, true);
+  assert.equal(rel.data.related.length, 1);
+  assert.equal(rel.data.related[0].path, "concepts/hybrid-search.md");
+  assert.deepEqual(rel.data.related[0].reason.sort(), ["shared_tags", "wikilink"]);
+
+  // Embedding Admin API: requires admin session + CSRF + step-up TOTP, never exposes plaintext key
+  const session = await signToken(
+    {
+      sub: "admin@example.org",
+      google_sub: "g-1",
+      mfa_verified: true,
+      totp_at: Date.now(),
+      iat: Date.now(),
+      exp: Date.now() + 3600_000,
+    },
+    "wave2-test-secret",
+  );
+  const cookie = { Cookie: "sarn_session=" + session };
+  const getProf = await mf.dispatchFetch("https://local.test/api/admin/embedding/profile", { headers: cookie });
+  assert.equal(getProf.status, 200);
+  const profData = await getProf.json();
+  assert.ok(profData.csrf);
+
+  const saveProf = await mf.dispatchFetch("https://local.test/api/admin/embedding/profile", {
+    method: "POST",
+    headers: {
+      ...cookie,
+      Origin: "https://local.test",
+      "Content-Type": "application/json",
+      "X-Sarn-CSRF": profData.csrf,
+    },
+    body: JSON.stringify({
+      provider: "9router",
+      base_url: "https://router.example/v1",
+      model_id: "bge-m3",
+      expected_dimensions: 1024,
+      enabled: false,
+      auto_index: false,
+    }),
+  });
+  assert.equal(saveProf.status, 200);
+  const savedJson = await saveProf.json();
+  assert.equal(savedJson.ok, true);
+  assert.match(savedJson.generation, /9router:bge-m3:d1024/);
+});

@@ -40,15 +40,19 @@ pnpm deploy:cf    # wrangler deploy (ต้องล็อกอิน Cloudflar
 
 ## MCP Streamable HTTP
 
-### ChatGPT Plugin 1.1.0
+### ChatGPT Plugin 1.2.0 (read-only candidate)
 
-ใช้แพ็กเกจใน `plugins/sarn-memory/` กับ `https://sarn-memory.chan-agents.workers.dev/oauth/mcp` ผ่าน OAuth และ DCR โดยใช้ PKCE S256 เฉพาะ callback ของ ChatGPT เมื่อเลือก Connect ให้ตรวจโดเมน SARN แล้วกรอกคีย์เฉพาะ Agent ในหน้าอนุญาต เลือกสิทธิ์ตรงกับคีย์ ห้ามส่งคีย์ในแชตหรือใส่ไว้ใน ZIP
+ใช้แพ็กเกจใน `plugins/sarn-memory/` กับ `https://sarn-memory.chan-agents.workers.dev/oauth/mcp` ผ่าน OAuth และ DCR โดยใช้ PKCE S256 เฉพาะ callback ของ ChatGPT เมื่อเลือก Connect ให้ตรวจโดเมน SARN แล้วกรอกคีย์เฉพาะ Agent ในหน้าอนุญาต ใช้เฉพาะ managed key สิทธิ์ read ที่แยกให้ ChatGPT ห้ามส่งคีย์ในแชตหรือใส่ไว้ใน ZIP
 
 Worker ใช้ `OAUTH_KV` แยกสำหรับ OAuth โดยเก็บคีย์ใน grant props ที่เข้ารหัส โทเคนเข้าถึงมีอายุ 15 นาที การอนุญาตมีอายุสูงสุด 7 วัน ตรวจสิทธิ์คีย์เดิมทุกครั้งที่แลกโทเคน ต่ออายุ และเรียกเครื่องมือ หากคีย์ถูกเพิกถอน หมดอายุ หรือเปลี่ยนสิทธิ์ ให้เชื่อมต่อใหม่ด้วยคีย์ที่ใช้งานได้
 
 ก่อน deploy ให้รัน `npm run build`, `npm run test:security` และ `npm run test:oauth` ซึ่งใช้ Miniflare ทดสอบกับ KV, D1 และ R2 จำลอง หลัง deploy ใช้ `npm run smoke:oauth` ตรวจ metadata และการตอบกลับเมื่อไม่มีโทเคน การทดสอบจาก ChatGPT ต้องเชื่อมต่อปลั๊กอินรุ่นนี้แล้วลองอ่าน AGENTS.md
 
+[การเปลี่ยนแปลงด้านความปลอดภัยและแผนย้อนกลับ](cloudflare/HARDENING.md)
+
 ### Agent API Key
+
+REST ใช้ If-None-Match พร้อมค่า * เมื่อสร้างหน้า และ If-Match พร้อม ETag ล่าสุดเมื่อแก้ไข สำหรับ MCP ส่ง if_none_match หรือ if_match ตามลำดับ ห้ามส่งพร้อมกัน หากได้ 412 ให้อ่านและรวมการแก้ไขก่อนส่งใหม่ ส่วน 428 หมายถึงต้องแก้เงื่อนไขคำขอ
 
 Worker เปิด endpoint `/api/mcp` ด้วย `@modelcontextprotocol/server` 2.6.0 รองรับ MCP protocol `2026-07-28` และ legacy clients แบบ stateless (เช่น `2025-06-18`) โดย SDK จัดการ transport และ protocol
 

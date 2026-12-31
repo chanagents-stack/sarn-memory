@@ -3,7 +3,7 @@
   "author": {
     "name": "chanchai som"
   },
-  "description": "ค้นจากดัชนี อ่านและสรุปหน้า Wiki พร้อมระบุแหล่งที่มา บันทึกหรือรับข้อมูลต้นฉบับตามสิทธิ์ของคีย์ที่เชื่อมต่อ",
+  "description": "อ่านดัชนีและสรุปหน้า Wiki พร้อมระบุที่มา ผ่านคีย์เฉพาะสำหรับอ่านเท่านั้น",
   "extensions": {
     "com.openai": {
       "interface": {
@@ -11,17 +11,16 @@
         "composerIcon": "./assets/sarn.svg",
         "defaultPrompt": [
           "เปิดดัชนี SARN แล้วสรุปหัวข้อหลักพร้อมชื่อไฟล์",
-          "อ่าน AGENTS.md แล้วสรุปกฎการเขียน Wiki",
-          "ช่วยร่างบันทึกจากบทสนทนานี้ให้ตรวจดูก่อนบันทึก"
+          "อ่าน AGENTS.md แล้วสรุปกฎการเขียน Wiki"
         ],
         "developerName": "chanchai som",
         "displayName": "SARN Memory",
         "logo": "./assets/sarn.svg",
-        "longDescription": "ค้นจากดัชนี อ่านและสรุปหน้า Wiki พร้อมระบุแหล่งที่มา บันทึกหรือรับข้อมูลต้นฉบับตามสิทธิ์ของคีย์ที่เชื่อมต่อ",
-        "shortDescription": "อ่านและจัดการ Wiki ของทีม"
+        "longDescription": "อ่านดัชนีและสรุปหน้า Wiki พร้อมระบุที่มา ผ่านคีย์เฉพาะสำหรับอ่านเท่านั้น",
+        "shortDescription": "อ่านและสรุป Wiki ของทีม"
       }
     }
   },
   "name": "sarn-memory",
-  "version": "1.1.0"
+  "version": "1.2.0"
 }

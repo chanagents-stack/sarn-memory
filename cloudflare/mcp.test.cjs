@@ -25,7 +25,9 @@ function fixture() {
         }
         return null;
       },
-      async put(key) {
+      async put(key, value, options) {
+        if (key === "wiki/new.md") assert.equal(options.onlyIf.etagDoesNotMatch,"*");
+        if (key === "wiki/notes/test.md" && options.onlyIf.etagMatches !== "current") return null;
         calls.push(["put", key]);
         return { etag: "saved" };
       },
@@ -116,6 +118,10 @@ test("MCP operations reuse API validation and optimistic locking", async () => {
   assert.equal(invalid.body.result.isError, true);
   assert.match(invalid.body.result.content[0].text, /invalid_path/);
 
+  const missing = await rpc(send, "tools/call", {name:"wiki_write",arguments:{path:"new.md",content:"fixture"}});
+  assert.match(missing.body.result.content[0].text,/precondition_required/);
+  const created = await rpc(send, "tools/call", {name:"wiki_write",arguments:{path:"new.md",content:"fixture",if_none_match:"*"}});
+  assert.equal(created.body.result.isError,undefined);
   const stale = await rpc(send, "tools/call", {
     name: "wiki_write",
     arguments: { path: "notes/test.md", content: "updated", if_match: "stale" },
@@ -185,3 +191,14 @@ test("MCP current protocol serves tools", async () => {
 });
 
 test("MCP preflight permits current protocol headers", async () => { const { send } = fixture(); const response = await send(null, { Origin: origin, "Access-Control-Request-Method": "POST", "Access-Control-Request-Headers": "MCP-Protocol-Version, Mcp-Method, Mcp-Name" }, "OPTIONS"); assert.ok(response.ok); assert.equal(response.headers.get("access-control-allow-origin"), origin); const allowed = response.headers.get("access-control-allow-headers").toLowerCase().split(",").map((h) => h.trim()); for (const header of ["mcp-protocol-version", "mcp-method", "mcp-name"]) assert.ok(allowed.includes(header), header); });
+
+test("MCP refuses browser credentials and denies tools without bearer", async () => {
+  const { send, calls } = fixture();
+  const params = {name:"wiki_read",arguments:{path:"notes/test.md"}};
+  const noAuth = {Accept:agent.Accept,"Content-Type":"application/json"};
+  const response = await rpc(send,"tools/call",params,noAuth);
+  assert.equal(response.body.result.isError,true);
+  const mixed=await send({jsonrpc:"2.0",id:7,method:"tools/call",params},{...agent,Origin:origin,Cookie:"sarn_session=dummy"});
+  assert.equal(mixed.status,401);
+  assert.deepEqual(calls,[]);
+});

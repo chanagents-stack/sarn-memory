@@ -8,7 +8,10 @@
     { "binding": "KEY_DB", "database_name": "sarn-agent-keys", "database_id": "dbbe193f-7bb8-4634-9d05-9e56b61ac0f8" }
   ],
   "observability": { "redact_query_string": true, "logs": { "enabled": true, "head_sampling_rate": 1, "invocation_logs": false, "persist": true } },
+  "preview_urls": false,
   "ratelimits": [
+    { "name": "ACTOR_READ", "namespace_id": "7324106", "simple": { "limit": 120, "period": 60 } },
+    { "name": "ACTOR_WRITE", "namespace_id": "7324107", "simple": { "limit": 20, "period": 60 } },
     { "name": "BURST_LIMITER", "namespace_id": "7324104", "simple": { "limit": 100, "period": 10 } },
     { "name": "WRITE_LIMITER", "namespace_id": "7324105", "simple": { "limit": 30, "period": 10 } },
     { "name": "RATE_OBSERVER", "namespace_id": "7324101", "simple": { "limit": 240, "period": 60 } },
@@ -17,6 +20,7 @@
   ],
   "assets": {
     "directory": "./out",
+    "run_worker_first": true,
     "binding": "ASSETS"
   },
   "r2_buckets": [
@@ -27,7 +31,8 @@
   ],
   "vars": {
     "KEY_ADMIN_EMAILS": "chan.agents@gmail.com",
-    "RATE_MODE": "observe",
+    "RATE_MODE": "auth",
+    "ACTOR_MODE": "observe",
     "BURST_MODE": "enforce",
     "WIKI_PREFIX": "wiki/",
     "AUTH_MODE": "dual-auth",

@@ -2,6 +2,9 @@ type RateLimiter = { limit(options: { key: string }): Promise<{ success: boolean
 export type RateContext = { waitUntil(promise: Promise<unknown>): void };
 export type RateConfig = {
   RATE_MODE?: string;
+  ACTOR_MODE?: string;
+  ACTOR_READ?: RateLimiter;
+  ACTOR_WRITE?: RateLimiter;
   RATE_OBSERVER?: RateLimiter;
   AUTH_RATE_LIMITER?: RateLimiter;
   BURST_OBSERVER?: RateLimiter;
@@ -22,6 +25,7 @@ async function check(limiter: RateLimiter, key: string, scope: Scope, enforce: b
     console.log(JSON.stringify({ event: "rate_shadow", scope, would_limit: !success }));
   } catch {
     console.warn(JSON.stringify({ event: "rate_shadow_error", scope }));
+    return enforce && scope === "auth";
   }
   return false;
 }
@@ -40,7 +44,7 @@ export async function overloaded(env: RateConfig, key: Operation): Promise<boole
     return success === false;
   } catch {
     console.warn(JSON.stringify({ event: "burst_guard_error", key }));
-    return false;
+    return ["login","callback","mfa","key-lookup"].includes(key);
   }
 }
 
@@ -72,7 +76,7 @@ export async function shouldLimit(ctx: RateContext, env: RateConfig, request: Re
   if (!enforce && !burst) console.log(JSON.stringify({ event: "traffic_baseline", scope }));
   if (!limiter || !ip) {
     console.warn(JSON.stringify({ event: "rate_skipped", scope, reason: !limiter ? "binding" : "ip" }));
-    return false;
+    return enforce && scope === "auth";
   }
 
   const result = check(limiter, scope + ":" + ip, scope, enforce);
@@ -83,4 +87,19 @@ export async function shouldLimit(ctx: RateContext, env: RateConfig, request: Re
     // A failed background registration must not break the API.
   }
   return false;
+}
+
+// Separate from the shared emergency ceiling. Never use credentials as keys.
+export async function actorLimited(env: RateConfig, actorId: string, operation: "read" | "write") {
+  if (!["observe","enforce"].includes(env.ACTOR_MODE || "")) return false;
+  const limiter = operation === "read" ? env.ACTOR_READ : env.ACTOR_WRITE;
+  try {
+    if (!limiter) throw Error("missing");
+    const {success} = await limiter.limit({key:operation + ":" + actorId});
+    if (!success) console.warn(JSON.stringify({event:"actor_limit",operation,actorId,mode:env.ACTOR_MODE}));
+    return !success && env.ACTOR_MODE === "enforce";
+  } catch {
+    console.warn(JSON.stringify({event:"actor_limiter_unavailable",operation}));
+    return operation === "write" && env.ACTOR_MODE === "enforce";
+  }
 }

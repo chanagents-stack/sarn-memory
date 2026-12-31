@@ -24,7 +24,7 @@ const secure = {
   "X-Frame-Options": "DENY",
 };
 const error = (status, message = "Invalid request") =>
-  new Response(message, { status, headers: secure });
+  new Response(message, { status, headers: status === 429 ? { ...secure, "Retry-After":"60" } : secure });
 const cookie = "__Host-sarn-consent";
 function redirect(location) {
   return new Response(null, {
@@ -64,12 +64,12 @@ async function authorize(req, env) {
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>เชื่อมต่อ ChatGPT · SARN</title>
 <style>body{font:17px/1.65 system-ui;background:#181b15;color:#fff8f0;margin:8vh auto;max-width:29rem;padding:1.5rem}h1,a{color:#ffd9c8}input,select,button{font:inherit;padding:.6rem;border-radius:.5rem;border:none}input,select{display:block;width:100%;box-sizing:border-box;margin:.25rem 0 1rem}button{background:#ffd9c8;cursor:pointer}button+button{background:#ccc}</style>
 <h1>SARN · เชื่อมต่อ ChatGPT</h1>
-<p>อนุญาตให้ ChatGPT ใช้สิทธิ์ของคีย์นี้ผ่าน SARN MCP สูงสุด 7 วัน หรือจนกว่าคีย์จะหมดอายุหรือถูกเพิกถอน ระบบเก็บคีย์แบบเข้ารหัสใน Cloudflare KV และส่งเฉพาะโทเคน OAuth ให้ ChatGPT</p>
+<p>อนุญาตให้ ChatGPT อ่าน Wiki เท่านั้นผ่าน SARN MCP สูงสุด 7 วัน หรือจนกว่าคีย์จะหมดอายุหรือถูกเพิกถอน ระบบเก็บคีย์แบบเข้ารหัสใน Cloudflare KV และส่งเฉพาะโทเคน OAuth ให้ ChatGPT</p>
 <p><a href="/connect/keys/" target="_blank" rel="noopener noreferrer">จัดการคีย์ผ่านบัญชี SARN</a></p>
 <form method="post" autocomplete="off"><input type="hidden" name="nonce" value="${nonce}">
 <label>SARN Agent Key<input name="key" type="password" required maxlength="8192" autocomplete="off"></label>
-<label>Agent ID (เฉพาะคีย์เก่าที่ไม่ได้ขึ้นต้นด้วย sarn_v1_)<input name="agent" maxlength="128"></label>
-<label>เลือกสิทธิ์ให้ตรงกับคีย์<select name="permission"><option value="read">อ่าน Wiki</option><option value="edit">อ่านและแก้ไข Wiki</option><option value="ingest">นำเข้าข้อมูลเท่านั้น</option></select></label>
+<p>ใช้คีย์เฉพาะ ChatGPT ที่มีสิทธิ์อ่าน Wiki เท่านั้น คีย์แก้ไขและนำเข้าใช้เชื่อมต่อไม่ได้</p>
+<input type="hidden" name="permission" value="read">
 <button name="decision" value="allow">อนุญาต</button> <button name="decision" value="deny" formnovalidate>ยกเลิก</button></form></html>`,
       {
         headers: {
@@ -107,25 +107,24 @@ async function authorize(req, env) {
     return error(403);
   if (data.get("decision") === "deny")
     return redirect(authorizationErrorRedirect(a, "access_denied"));
-  const key = data.get("key")?.trim(),
-    agent = data.get("agent")?.trim() || "";
+  const key = data.get("key")?.trim();
   if (
     data.get("decision") !== "allow" ||
     !key ||
-    !/^[!-~]+$/.test(key) ||
-    !/^[\w.-]{0,128}$/.test(agent)
+    !/^[!-~]+$/.test(key) || data.has("agent")
   )
     return error(400);
-  const who = await authenticateRequest(identity(key, agent), env);
+  if (!key.startsWith("sarn_v1_")) return error(401, "Managed read key required");
+  const who = await authenticateRequest(identity(key), env);
   if (
     !who.ok ||
     who.role !== "agent" ||
-    !who.scope ||
+    who.scope !== "read" ||
     who.scope !== data.get("permission")
   )
     return error(
       who.ok ? 403 : who.status,
-      "Check your SARN key, Agent ID and permission. Go back to retry.",
+      "Use a dedicated managed read key. Check its expiry or revocation and retry.",
     );
   const grant = await auth.completeAuthorization({
     request: a,
@@ -139,7 +138,7 @@ async function authorize(req, env) {
 // Only the provider's encrypted grant props carry the Agent Key. Never use
 // a session cookie, client-supplied identity or client metadata as an agent.
 async function checkGrant({ key, actor, permission, until }, env) {
-  if (!key || !actor || !permission || !(until > Date.now())) return 401;
+  if (!key?.startsWith("sarn_v1_") || !actor || permission !== "read" || !(until > Date.now())) return 401;
   const who = await authenticateRequest(identity(key, actor), env);
   if (!who.ok) return [429, 503].includes(who.status) ? who.status : 401;
   return who.role === "agent" && who.actor === actor && who.scope === permission ? 200 : 401;
@@ -147,6 +146,8 @@ async function checkGrant({ key, actor, permission, until }, env) {
 
 const provider = new OAuthProvider({
   apiRoute: "/oauth/mcp",
+  // Do not log provider descriptions, redirect URLs or client-supplied metadata.
+  onError() {},
   authorizeEndpoint: "/oauth/authorize",
   tokenEndpoint: "/oauth/token",
   clientIdMetadataDocumentEnabled: false,
@@ -168,7 +169,8 @@ const provider = new OAuthProvider({
   requiredScopes: [scope],
   accessTokenTTL: 900,
   refreshTokenTTL: 604800,
-  async tokenExchangeCallback({ props, env }) {
+  async tokenExchangeCallback({ props, env, resource: audience }) {
+    if (audience !== resource) throw new OAuthError("invalid_grant", {description:"Wrong resource"});
     const status = await checkGrant(props, env);
     if (status === 401) throw new OAuthError("invalid_grant", { description: "Reconnect SARN" });
     if (status !== 200) throw new OAuthError("temporarily_unavailable", { description: "Retry later" });
@@ -178,7 +180,7 @@ const provider = new OAuthProvider({
     async fetch(req, env, ctx) {
       const status = await checkGrant(ctx.props, env);
       if (status !== 200) {
-        if (status !== 401) return error(status);
+        if (status !== 401) return error(status, "Retry later");
         return new Response(null, {
           status: 401,
           headers: {
@@ -197,7 +199,7 @@ const provider = new OAuthProvider({
     },
   },
 });
-export default {
+const router = {
   async fetch(req, env, ctx) {
     const u = new URL(req.url);
     if (
@@ -220,18 +222,78 @@ export default {
       return error(400);
     try {
       if (
-        env.AUTH_RATE_LIMITER &&
+        env.RATE_MODE !== "off" &&
         !u.pathname.startsWith("/.well-known/") &&
         u.pathname !== "/oauth/mcp"
       ) {
+        if (!env.AUTH_RATE_LIMITER || !req.headers.has("CF-Connecting-IP")) return error(503);
         const { success } = await env.AUTH_RATE_LIMITER.limit({
-          key: "oauth:" + req.headers.get("CF-Connecting-IP"),
-        });
-        if (!success) return error(429);
+          key: u.pathname + ":" + req.headers.get("CF-Connecting-IP"),
+        }).catch(() => ({success:false}));
+        if (!success) return error(429, "Retry later");
+      }
+      if (u.pathname === "/oauth/mcp" && env.RATE_MODE === "enforce") {
+        const ip = req.headers.get("CF-Connecting-IP");
+        if (!ip || !env.RATE_OBSERVER) return error(503);
+        if (!(await env.RATE_OBSERVER.limit({key:"oauth-mcp:" + ip})).success) return error(429);
       }
       return await provider.fetch(req, env, ctx);
     } catch {
       return error(400);
     }
+  },
+};
+
+// Apply to API responses, redirects and errors without replacing the consent
+// form's Origin policy or combining multiple Set-Cookie fields.
+export default {
+  async fetch(req, env, ctx) {
+    const url = new URL(req.url);
+    const production = url.hostname === new URL(issuer).hostname;
+    const api = /^\/(api|oauth|\.well-known)(\/|$)/.test(url.pathname);
+    if (production && url.protocol !== "https:") {
+      if (api || !["GET","HEAD"].includes(req.method) || req.headers.has("Authorization")) {
+        return error(400, "HTTPS required");
+      }
+      url.protocol = "https:";
+      return Response.redirect(url.href, 308);
+    }
+    const id = api ? crypto.randomUUID() : undefined;
+    let result;
+    try {
+      result = await router.fetch(req,env,ctx);
+    } catch {
+      result = error(503,"Service unavailable");
+    }
+    const res = new Response(result.body,result);
+    if (production) res.headers.set("Strict-Transport-Security","max-age=86400");
+    res.headers.set("Permissions-Policy","camera=(), microphone=(), geolocation=(), payment=(), usb=()");
+    res.headers.set("X-Content-Type-Options","nosniff");
+    const hashes = res.headers.get("X-Sarn-Script-Hashes");
+    res.headers.delete("X-Sarn-Script-Hashes");
+    const policy = res.headers.get("Content-Security-Policy-Report-Only");
+    if (!api && hashes && policy) {
+      res.headers.set("Content-Security-Policy-Report-Only",policy.replace("script-src 'self'", "script-src 'self' " + hashes));
+    }
+    if (/^\/(?:login|connect|graph)(?:\/|$)/.test(url.pathname)) {
+      res.headers.set("Cache-Control","private, no-store");
+      res.headers.set("Referrer-Policy","origin");
+    }
+    if (api) {
+      res.headers.set("Cache-Control","private, no-store");
+      res.headers.set("X-Request-Id",id);
+      if (!res.headers.has("Referrer-Policy")) res.headers.set("Referrer-Policy","no-referrer");
+      if (!res.headers.has("Content-Security-Policy")) {
+        res.headers.set("Content-Security-Policy","default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
+      }
+      if (res.status === 429 && !res.headers.has("Retry-After")) res.headers.set("Retry-After","60");
+      const group = url.pathname.split("/").slice(1,3).join("/");
+      const operation = ["oauth/register","oauth/authorize","oauth/token","oauth/mcp","api/auth",
+        "api/admin","api/wiki","api/mcp","api/graph","api/memory","api/agents"].includes(group) ? group : "other";
+      if (res.status >= 400 || !["GET","HEAD","OPTIONS"].includes(req.method)) {
+        console.log(JSON.stringify({event:"security_result",id,operation,status:res.status,at:Date.now()}));
+      }
+    }
+    return res;
   },
 };

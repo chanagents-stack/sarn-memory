@@ -29,9 +29,20 @@ import {
 } from "./middleware/path-guard";
 import { authenticateRequest, handleAuthRoutes } from "./routes/auth.routes";
 import { accountTotp } from "./security/auth-state";
-import { randomToken } from "./security/crypto-totp";
-import { overloaded, shouldLimit, type RateContext } from "./middleware/rate-observe";
+import { randomToken, sha256Base64Url } from "./security/crypto-totp";
+import { actorLimited, overloaded, shouldLimit, type RateContext } from "./middleware/rate-observe";
 import { readBoundedJson, BodyTooLarge } from "./middleware/body";
+import { isFeatureEnabled, isProtectedRelativePath } from "./policy/access";
+import { hasCapability, isPathWithinAllowedPrefixes, isToolAllowedForPrincipal, resolvePrincipal } from "./policy/rbac";
+import { getIndexStatus, listDocuments } from "./services/catalog";
+import { drainOutbox, recordWriteAndEnqueue, reconcileCatalog } from "./services/indexer";
+import { findRelatedDocuments, hybridSearch } from "./services/retrieval";
+import { cancelIndexJob, getIndexJob, submitReindex } from "./services/jobs";
+import { mkdirFolder, moveDocument, moveFolder, renameDocument } from "./services/structure";
+import { diffVersions, listHistory, readVersion, recordRevision, restoreVersion } from "./services/history";
+import { listActivity, listTrash, restoreTrash, trashDocument } from "./services/trash";
+
+export { drainOutbox, reconcileCatalog };
 
 const MAX_WIKI_CONTENT_CHARS = 1_500_000;
 const MAX_RAW_CONTENT_CHARS = 4_000_000;
@@ -64,13 +75,14 @@ const MCP_TOOLS = [
   },
   {
     name: "wiki_write",
-    description: "Create or update a wiki Markdown page with optional optimistic locking.",
+    description: "Create or update a wiki Markdown page using if_match for updates or if_none_match=* for creation.",
     inputSchema: {
       type: "object",
       properties: {
         path: { type: "string" },
         content: { type: "string" },
         summary: { type: "string" },
+        if_none_match: { type: "string", enum: ["*"], description: "Create only when absent" },
         if_match: { type: "string", description: "ETag returned by wiki_read" },
       },
       required: ["path", "content"],
@@ -83,6 +95,282 @@ const MCP_TOOLS = [
     inputSchema: {
       type: "object",
       properties: { agent_id: { type: "string" } },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "wiki_list",
+    description: "List authorized wiki Markdown documents from the catalog with optional prefix, substring query, tags, sorting, and opaque cursor pagination.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        prefix: { type: "string", description: "Optional folder prefix such as notes/" },
+        query: { type: "string", description: "Optional filename, title, or tag substring" },
+        tags: { type: "array", items: { type: "string" }, description: "Optional tag filters" },
+        sort: { type: "string", enum: ["updated_desc", "path_asc", "title_asc"] },
+        limit: { type: "integer", minimum: 1, maximum: 50, description: "Max items per page (default 20, max 50)" },
+        cursor: { type: "string", description: "Opaque pagination cursor from previous call" },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "wiki_search",
+    description: "Search authorized wiki Markdown documents by keyword/FTS5 (with automatic degradation when semantic search is unavailable).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        query: { type: "string", description: "Search query text" },
+        mode: { type: "string", enum: ["auto", "keyword", "semantic", "hybrid"] },
+        prefix: { type: "string", description: "Optional folder prefix such as notes/" },
+        tags: { type: "array", items: { type: "string" }, description: "Optional tag filters" },
+        limit: { type: "integer", minimum: 1, maximum: 25, description: "Max hits per page (default 10, max 25)" },
+        cursor: { type: "string", description: "Opaque pagination cursor from previous call" },
+      },
+      required: ["query"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "wiki_index_status",
+    description: "Return scoped catalog indexing status summary for visible wiki documents.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        prefix: { type: "string", description: "Optional folder prefix such as notes/" },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "wiki_related",
+    description: "Find related wiki documents via wikilinks and shared tags under current access policy.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        path: { type: "string", description: "Wiki-relative .md path" },
+        limit: { type: "integer", minimum: 1, maximum: 25 },
+        prefix: { type: "string" },
+      },
+      required: ["path"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "wiki_reindex",
+    description: "Preview (dry_run=true default) or execute a bounded scoped reindex job. Requires index.manage.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        mode: { type: "string", enum: ["missing", "stale", "rebuild"] },
+        prefix: { type: "string" },
+        dry_run: { type: "boolean" },
+        max_documents: { type: "integer", minimum: 1, maximum: 200 },
+        max_input_tokens: { type: "integer", minimum: 100, maximum: 500000 },
+        idempotency_key: { type: "string" },
+        approved_plan_id: { type: "string" },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "wiki_index_job",
+    description: "Check status of an authorized reindex job.",
+    inputSchema: {
+      type: "object",
+      properties: { job_id: { type: "string" } },
+      required: ["job_id"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "wiki_index_cancel",
+    description: "Cancel a running or pending reindex job without deleting any source files.",
+    inputSchema: {
+      type: "object",
+      properties: { job_id: { type: "string" } },
+      required: ["job_id"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "wiki_mkdir",
+    description: "Create an idempotent logical folder in the wiki catalog. Requires structure.manage.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        path: { type: "string" },
+        idempotency_key: { type: "string" },
+      },
+      required: ["path"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "wiki_rename",
+    description: "Preview or execute a safe document rename within the same folder. Requires structure.manage.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        path: { type: "string" },
+        new_name: { type: "string" },
+        if_match: { type: "string" },
+        dry_run: { type: "boolean" },
+        approved_plan_id: { type: "string" },
+      },
+      required: ["path", "new_name", "if_match"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "wiki_move",
+    description: "Preview or execute a safe document move with Markdown-aware backlink updates. Requires structure.manage.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        path: { type: "string" },
+        destination: { type: "string" },
+        if_match: { type: "string" },
+        dry_run: { type: "boolean" },
+        approved_plan_id: { type: "string" },
+      },
+      required: ["path", "destination", "if_match"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "wiki_folder_move",
+    description: "Preview or execute a bounded folder move. Requires structure.manage.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        prefix: { type: "string" },
+        destination_prefix: { type: "string" },
+        dry_run: { type: "boolean" },
+        approved_plan_id: { type: "string" },
+        max_documents: { type: "integer", minimum: 1, maximum: 50 },
+      },
+      required: ["prefix", "destination_prefix"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "wiki_history",
+    description: "List authorized revision timeline for a document. Requires history.read.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        path: { type: "string" },
+        limit: { type: "integer", minimum: 1, maximum: 50 },
+        cursor: { type: "string" },
+      },
+      required: ["path"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "wiki_version_read",
+    description: "Read an immutable historical snapshot of a document. Requires history.read.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        path: { type: "string" },
+        version_id: { type: "string" },
+      },
+      required: ["path", "version_id"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "wiki_diff",
+    description: "Return a bounded diff between two authorized versions of a document. Requires history.read.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        path: { type: "string" },
+        from_version: { type: "string" },
+        to_version: { type: "string" },
+        limit: { type: "integer", minimum: 10, maximum: 400 },
+      },
+      required: ["path", "from_version", "to_version"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "wiki_restore",
+    description: "Preview or execute restoring an earlier version as a new revision. Requires history.restore.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        path: { type: "string" },
+        version_id: { type: "string" },
+        if_match: { type: "string" },
+        dry_run: { type: "boolean" },
+        approved_plan_id: { type: "string" },
+      },
+      required: ["path", "version_id", "if_match"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "wiki_activity",
+    description: "Query scoped cross-document activity timeline (never exposes raw log.md). Requires activity.read.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        prefix: { type: "string" },
+        query: { type: "string" },
+        actor: { type: "string" },
+        action: { type: "string" },
+        since: { type: "string" },
+        until: { type: "string" },
+        limit: { type: "integer", minimum: 1, maximum: 50 },
+        cursor: { type: "string" },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "wiki_trash",
+    description: "Preview or execute reversible soft-delete of a single exact document. Requires trash.move.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        path: { type: "string" },
+        if_match: { type: "string" },
+        dry_run: { type: "boolean" },
+        approved_plan_id: { type: "string" },
+        reason: { type: "string" },
+      },
+      required: ["path", "if_match"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "wiki_trash_list",
+    description: "List authorized trashed documents (metadata only). Requires trash.read.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        prefix: { type: "string" },
+        limit: { type: "integer", minimum: 1, maximum: 50 },
+        cursor: { type: "string" },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "wiki_trash_restore",
+    description: "Preview or execute restoring a trashed document without overwriting. Requires trash.restore.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        trash_id: { type: "string" },
+        destination: { type: "string" },
+        dry_run: { type: "boolean" },
+        approved_plan_id: { type: "string" },
+      },
+      required: ["trash_id"],
       additionalProperties: false,
     },
   },
@@ -172,11 +460,37 @@ function apiJson(
   return json(data, status, { ...buildCorsHeaders(request, env), ...extraHeaders });
 }
 
-function normalizeEtag(value: string | null): string | null {
-  if (!value) return null;
-  const trimmed = value.trim().replace(/^W\//, "");
-  if (trimmed === "*") return "*";
-  return trimmed.replace(/^"|"$/g, "");
+const createOnly = { onlyIf: { etagDoesNotMatch: "*" } };
+
+function wikiCondition(headers: Headers) {
+  const match = headers.get("if-match");
+  const absent = headers.get("if-none-match");
+  if (match === null && absent === "*") return createOnly;
+  if (!match || absent !== null) return null;
+  const tag = /^(?:"([a-zA-Z0-9_-]{1,128})"|([a-zA-Z0-9_-]{1,128}))$/.exec(match);
+  return tag ? { onlyIf: { etagMatches: tag[1] || tag[2] } } : null;
+}
+
+// Persist each event independently. Maintain the Markdown view with bounded CAS retries.
+export async function appendEntry(bucket: R2Bucket, key: string, heading: string, entry: string) {
+  const id = new Date().toISOString() + "-" + crypto.randomUUID();
+  const event = "_events/" + key + "/" + id + ".json";
+  try {
+    if (!await bucket.put(event, JSON.stringify({key,entry}), createOnly)) throw Error("event_conflict");
+  } catch {
+    console.error(JSON.stringify({event:"event_storage_failed",id}));
+    throw Error("event_storage_failed");
+  }
+  for (let attempt = 0; attempt < 6; attempt++) {
+    try {
+      const obj = await bucket.get(key);
+      const text = obj ? await obj.text() : heading;
+      const condition = obj ? { onlyIf: { etagMatches: obj.etag } } : createOnly;
+      if (await bucket.put(key, text + (text.endsWith("\n") ? "" : "\n") + entry, condition)) return;
+    } catch { break; }
+    await new Promise(resolve => setTimeout(resolve, (2 ** attempt) * 10 + Math.random() * 15));
+  }
+  console.error(JSON.stringify({event:"projection_pending", id}));
 }
 
 function safeLogText(value: string, max = 500): string {
@@ -267,6 +581,10 @@ async function callMcpTool(
   name: string,
   args: Record<string, unknown>,
 ): Promise<unknown> {
+  if ((name === "wiki_read" || name === "wiki_write") && typeof args.path === "string" &&
+      args.path.split("/").some(part => !PATH_SEGMENT_RE.test(part) || part === "." || part === "..")) {
+    return { isError:true, content:[{type:"text",text:JSON.stringify({error:"invalid_path"})}] };
+  }
   const apiUrl = new URL(request.url);
   apiUrl.search = "";
   let method = "GET";
@@ -292,12 +610,158 @@ async function callMcpTool(
         ...(typeof args.summary === "string" ? { summary: args.summary } : {}),
       });
       headers.delete("if-match");
+      headers.delete("if-none-match");
+      if (typeof args.if_none_match === "string") headers.set("if-none-match", args.if_none_match);
       if (typeof args.if_match === "string") headers.set("if-match", args.if_match);
       break;
     }
     case "wiki_index": {
       apiUrl.pathname = "/api/wiki/index";
       if (typeof args.agent_id === "string") apiUrl.searchParams.set("agent_id", args.agent_id);
+      break;
+    }
+    case "wiki_list": {
+      apiUrl.pathname = "/api/wiki/list";
+      if (typeof args.prefix === "string") apiUrl.searchParams.set("prefix", args.prefix);
+      if (typeof args.query === "string") apiUrl.searchParams.set("query", args.query);
+      if (Array.isArray(args.tags)) {
+        for (const t of args.tags) {
+          if (typeof t === "string") apiUrl.searchParams.append("tag", t);
+        }
+      }
+      if (typeof args.sort === "string") apiUrl.searchParams.set("sort", args.sort);
+      if (typeof args.limit === "number") apiUrl.searchParams.set("limit", String(args.limit));
+      if (typeof args.cursor === "string") apiUrl.searchParams.set("cursor", args.cursor);
+      break;
+    }
+    case "wiki_search": {
+      const query = requiredString(args, "query");
+      if (query === null) throw new Error("invalid_tool_arguments");
+      apiUrl.pathname = "/api/wiki/search";
+      method = "POST";
+      body = JSON.stringify(args);
+      break;
+    }
+    case "wiki_index_status": {
+      apiUrl.pathname = "/api/wiki/index/status";
+      if (typeof args.prefix === "string") apiUrl.searchParams.set("prefix", args.prefix);
+      break;
+    }
+    case "wiki_related": {
+      const path = requiredString(args, "path");
+      if (path === null) throw new Error("invalid_tool_arguments");
+      apiUrl.pathname = "/api/wiki/related";
+      apiUrl.searchParams.set("path", path);
+      if (typeof args.limit === "number") apiUrl.searchParams.set("limit", String(args.limit));
+      if (typeof args.prefix === "string") apiUrl.searchParams.set("prefix", args.prefix);
+      break;
+    }
+    case "wiki_reindex": {
+      apiUrl.pathname = "/api/wiki/index/reindex";
+      method = "POST";
+      body = JSON.stringify(args);
+      break;
+    }
+    case "wiki_index_job": {
+      const jobId = requiredString(args, "job_id");
+      if (jobId === null) throw new Error("invalid_tool_arguments");
+      apiUrl.pathname = "/api/wiki/index/job";
+      apiUrl.searchParams.set("job_id", jobId);
+      break;
+    }
+    case "wiki_index_cancel": {
+      const jobId = requiredString(args, "job_id");
+      if (jobId === null) throw new Error("invalid_tool_arguments");
+      apiUrl.pathname = "/api/wiki/index/cancel";
+      method = "POST";
+      body = JSON.stringify({ job_id: jobId });
+      break;
+    }
+    case "wiki_mkdir": {
+      apiUrl.pathname = "/api/wiki/structure/mkdir";
+      method = "POST";
+      body = JSON.stringify(args);
+      break;
+    }
+    case "wiki_rename": {
+      apiUrl.pathname = "/api/wiki/structure/rename";
+      method = "POST";
+      body = JSON.stringify(args);
+      break;
+    }
+    case "wiki_move": {
+      apiUrl.pathname = "/api/wiki/structure/move";
+      method = "POST";
+      body = JSON.stringify(args);
+      break;
+    }
+    case "wiki_folder_move": {
+      apiUrl.pathname = "/api/wiki/structure/folder-move";
+      method = "POST";
+      body = JSON.stringify(args);
+      break;
+    }
+    case "wiki_history": {
+      const path = requiredString(args, "path");
+      if (path === null) throw new Error("invalid_tool_arguments");
+      apiUrl.pathname = "/api/wiki/history/list";
+      apiUrl.searchParams.set("path", path);
+      if (typeof args.limit === "number") apiUrl.searchParams.set("limit", String(args.limit));
+      if (typeof args.cursor === "string") apiUrl.searchParams.set("cursor", args.cursor);
+      break;
+    }
+    case "wiki_version_read": {
+      const path = requiredString(args, "path");
+      const versionId = requiredString(args, "version_id");
+      if (path === null || versionId === null) throw new Error("invalid_tool_arguments");
+      apiUrl.pathname = "/api/wiki/history/version";
+      apiUrl.searchParams.set("path", path);
+      apiUrl.searchParams.set("version_id", versionId);
+      break;
+    }
+    case "wiki_diff": {
+      const path = requiredString(args, "path");
+      const fromV = requiredString(args, "from_version");
+      const toV = requiredString(args, "to_version");
+      if (path === null || fromV === null || toV === null) throw new Error("invalid_tool_arguments");
+      apiUrl.pathname = "/api/wiki/history/diff";
+      apiUrl.searchParams.set("path", path);
+      apiUrl.searchParams.set("from_version", fromV);
+      apiUrl.searchParams.set("to_version", toV);
+      if (typeof args.limit === "number") apiUrl.searchParams.set("limit", String(args.limit));
+      break;
+    }
+    case "wiki_restore": {
+      apiUrl.pathname = "/api/wiki/history/restore";
+      method = "POST";
+      body = JSON.stringify(args);
+      break;
+    }
+    case "wiki_activity": {
+      apiUrl.pathname = "/api/wiki/activity";
+      for (const k of ["prefix", "query", "actor", "action", "since", "until", "cursor"]) {
+        if (typeof args[k] === "string") apiUrl.searchParams.set(k, String(args[k]));
+      }
+      if (typeof args.limit === "number") apiUrl.searchParams.set("limit", String(args.limit));
+      break;
+    }
+    case "wiki_trash": {
+      apiUrl.pathname = "/api/wiki/trash/move";
+      method = "POST";
+      body = JSON.stringify(args);
+      break;
+    }
+    case "wiki_trash_list": {
+      apiUrl.pathname = "/api/wiki/trash/list";
+      if (typeof args.prefix === "string") apiUrl.searchParams.set("prefix", args.prefix);
+      if (typeof args.limit === "number") apiUrl.searchParams.set("limit", String(args.limit));
+      if (typeof args.cursor === "string") apiUrl.searchParams.set("cursor", args.cursor);
+      break;
+    }
+    case "wiki_trash_restore": {
+      apiUrl.pathname = "/api/wiki/trash/restore";
+      method = "POST";
+      body = JSON.stringify(args);
       break;
     }
     case "memory_ingest": {
@@ -339,13 +803,22 @@ async function callMcpTool(
   }
 
   const apiRequest = new Request(apiUrl, { method, headers, body });
-  const response = await handleApi(apiRequest, env, apiUrl, ctx);
+  let response: Response;
+  try {
+    response = await handleApi(apiRequest, env, apiUrl, ctx);
+  } catch {
+    return {
+      content: [{ type: "text", text: JSON.stringify({ error: "internal_error", message: "Tool execution failed" }) }],
+      isError: true,
+    };
+  }
   let data: unknown;
   try {
     data = await response.json();
   } catch {
     data = { error: "invalid_api_response" };
   }
+  if (response.status === 429 && isRecord(data)) data.retry_after = response.headers.get("retry-after") || "60";
   return {
     content: [{ type: "text", text: JSON.stringify(data) }],
     ...(response.ok ? {} : { isError: true }),
@@ -365,6 +838,7 @@ async function handleMcp(
     return mcpJson(request, env, { error: "method_not_allowed" }, 405, { allow: "POST, OPTIONS" });
   }
 
+  if (request.headers.has("Cookie")) return mcpJson(request, env, {error:"agent_credentials_required"}, 401);
   const accept = request.headers.get("Accept") || "";
   const accepted = accept.split(",").map((item) => item.trim().split(";")[0].toLowerCase());
   if (!accepted.includes("application/json") || !accepted.includes("text/event-stream")) {
@@ -387,23 +861,49 @@ async function handleMcp(
 
   const messages = Array.isArray(payload) ? payload : [payload];
   const listing = messages.find((message) => isRecord(message) && message.method === "tools/list");
-  let listedScope: string | undefined;
+  let listedPrincipal: ReturnType<typeof resolvePrincipal> | undefined;
   if (isRecord(listing)) {
     const auth = await authenticateRequest(request, env);
     if (!auth.ok) return mcpJson(request, env, rpcError(typeof listing.id === "string" || typeof listing.id === "number" ? listing.id : null, -32001, "Authentication required", { error: auth.error, message: auth.message }), auth.status);
-    listedScope = auth.scope;
+    if (auth.role !== "agent" || !auth.scope) return mcpJson(request, env, rpcError(null,-32001,"Agent key required"),401);
+    if (env.ACTOR_MODE && await actorLimited(env,(await sha256Base64Url("agent:" + auth.actor)).slice(0,20),"read")) {
+      return mcpJson(request,env,rpcError(null,-32000,"Rate limited"),429,{"retry-after":"60"});
+    }
+    listedPrincipal = resolvePrincipal(env, auth);
   }
   const server = new McpServer({ name: "sarn-memory", version: "1.1.0" });
   for (const tool of MCP_TOOLS) {
-    if (listedScope) {
-      const allowed = listedScope === "ingest" ? ["memory_ingest"] :
-        listedScope === "edit" ? ["wiki_read","wiki_index","wiki_write"] : ["wiki_read","wiki_index"];
-      if (!allowed.includes(tool.name)) continue;
+    if (listedPrincipal && !isToolAllowedForPrincipal(env, listedPrincipal, tool.name)) {
+      continue;
     }
-    const schema = tool.inputSchema as unknown as { properties: Record<string, { type: string; enum?: string[]; description?: string; items?: { type: string } }>; required?: string[] };
+    const schema = tool.inputSchema as unknown as {
+      properties: Record<string, {
+        type: string;
+        enum?: string[];
+        description?: string;
+        items?: { type: string };
+        minimum?: number;
+        maximum?: number;
+      }>;
+      required?: string[];
+    };
     const shape: Record<string, z.ZodType> = {};
     for (const [name, spec] of Object.entries(schema.properties)) {
-      const field = spec.enum ? z.enum(spec.enum) : spec.type === "string" ? z.string() : spec.type === "array" && spec.items?.type === "string" ? z.array(z.string()) : null;
+      let field: z.ZodType | null = null;
+      if (spec.enum) {
+        field = z.enum(spec.enum as [string, ...string[]]);
+      } else if (spec.type === "string") {
+        field = z.string();
+      } else if (spec.type === "integer" || spec.type === "number") {
+        let num = spec.type === "integer" ? z.number().int() : z.number();
+        if (typeof spec.minimum === "number") num = num.min(spec.minimum);
+        if (typeof spec.maximum === "number") num = num.max(spec.maximum);
+        field = num;
+      } else if (spec.type === "boolean") {
+        field = z.boolean();
+      } else if (spec.type === "array" && spec.items?.type === "string") {
+        field = z.array(z.string());
+      }
       if (!field) throw new Error("Unsupported MCP schema type");
       const described = spec.description ? field.describe(spec.description) : field;
       shape[name] = schema.required?.includes(name) ? described : described.optional();
@@ -429,11 +929,9 @@ async function appendWikiLog(
   summary: string,
 ): Promise<void> {
   const logKey = `${prefix}log.md`;
-  const existing = await bucket.get(logKey);
-  const currentText = existing ? await existing.text() : "# SARN Activity Log\n\n";
   const timestamp = new Date().toISOString();
   const entry = `- **${timestamp}** | \`${safeLogText(actorId, 80)}\` | **${safeLogText(action, 80)}** → [[${safeLogText(target, 160)}]] — ${safeLogText(summary)}\n`;
-  await bucket.put(logKey, currentText + entry);
+  await appendEntry(bucket, logKey, "# SARN Activity Log\n\n", entry);
 }
 
 async function appendInboxTask(
@@ -443,10 +941,7 @@ async function appendInboxTask(
   block: string,
 ): Promise<void> {
   const inboxKey = `${prefix}inbox/${targetAgent}.md`;
-  const existing = await bucket.get(inboxKey);
-  const current = existing ? await existing.text() : `# Inbox: ${targetAgent}\n\n`;
-  const separator = current.endsWith("\n") ? "" : "\n";
-  await bucket.put(inboxKey, current + separator + block);
+  await appendEntry(bucket, inboxKey, "# Inbox: " + targetAgent + "\n\n", block);
 }
 
 function taskBlock(input: {
@@ -474,6 +969,23 @@ function taskBlock(input: {
 }
 
 async function handleApi(request: Request, env: Env, url: URL, ctx: RateContext): Promise<Response> {
+  const audit: {actorId?:string} = {};
+  let status = 500;
+  try {
+    const result = await dispatchApi(request, env, url, ctx, audit);
+    status = result.status;
+    return result;
+  } finally {
+    if (audit.actorId && (request.method !== "GET" || status >= 400)) {
+      console.log(JSON.stringify({
+        event:"actor_result", actorId:audit.actorId, operation:request.method === "GET" ? "read" : "write",
+        status, at:Date.now(), id:crypto.randomUUID()
+      }));
+    }
+  }
+}
+
+async function dispatchApi(request: Request, env: Env, url: URL, ctx: RateContext, audit: {actorId?:string}): Promise<Response> {
   const prefix = normalizePrefix(env);
 
   if (request.method === "OPTIONS") {
@@ -517,15 +1029,32 @@ async function handleApi(request: Request, env: Env, url: URL, ctx: RateContext)
   if (!auth.ok) {
     return apiJson(request, env, { error: auth.error, message: auth.message }, auth.status);
   }
+  if (env.ACTOR_MODE) audit.actorId = (await sha256Base64Url(auth.role + ":" + auth.actor)).slice(0,20);
   if (auth.role === "agent" && !auth.scope) return apiJson(request, env, { error: "scope_forbidden" }, 403);
+  const principal = resolvePrincipal(env, auth);
+  const isWikiSearchPost = url.pathname === "/api/wiki/search" && request.method === "POST";
+  const isWikiSubActionPost =
+    request.method === "POST" &&
+    (url.pathname.startsWith("/api/wiki/index/") ||
+      url.pathname.startsWith("/api/wiki/structure/") ||
+      url.pathname.startsWith("/api/wiki/history/") ||
+      url.pathname.startsWith("/api/wiki/trash/"));
   if (auth.scope) {
     const wiki = url.pathname.startsWith("/api/wiki/");
-    const permitted = auth.scope === "ingest"
-      ? url.pathname === "/api/memory/ingest" && request.method === "POST"
-      : wiki && (request.method === "GET" || (auth.scope === "edit" && request.method === "PUT"));
+    const permitted =
+      url.pathname === "/api/memory/ingest" && request.method === "POST"
+        ? hasCapability(principal, "memory.ingest")
+        : wiki &&
+          ((request.method === "GET" && hasCapability(principal, "document.read")) ||
+            (isWikiSearchPost && hasCapability(principal, "document.discover")) ||
+            (request.method === "PUT" && hasCapability(principal, "document.write")) ||
+            isWikiSubActionPost);
     if (!permitted) return apiJson(request, env, { error: "scope_forbidden" }, 403);
   }
-  const operation = request.method === "GET" ? "read" : "write";
+  const operation = (request.method === "GET" || isWikiSearchPost) ? "read" : "write";
+  if (audit.actorId && await actorLimited(env, audit.actorId, operation)) {
+    return apiJson(request, env, {error:"rate_limited"}, 429, {"retry-after":"60"});
+  }
   if (await overloaded(env, `${auth.role}:${operation}`)) {
     return apiJson(request, env, { error: "rate_limited" }, 429, { "retry-after": "10" });
   }
@@ -584,15 +1113,268 @@ async function handleApi(request: Request, env: Env, url: URL, ctx: RateContext)
     });
   }
 
+  if (url.pathname === "/api/wiki/list" && request.method === "GET") {
+    if (!isFeatureEnabled(env.SEARCH_CATALOG)) {
+      return apiJson(request, env, { error: "feature_disabled", message: "SEARCH_CATALOG is not enabled" }, 503);
+    }
+    const rawLimit = url.searchParams.get("limit");
+    const parsedLimit = rawLimit !== null ? Number(rawLimit) : undefined;
+    const tags = url.searchParams.getAll("tag").filter(Boolean);
+    const result = await listDocuments(env, principal, {
+      prefix: url.searchParams.get("prefix") ?? undefined,
+      query: url.searchParams.get("query") ?? undefined,
+      tags: tags.length > 0 ? tags : undefined,
+      sort: url.searchParams.get("sort") ?? undefined,
+      limit: parsedLimit,
+      cursor: url.searchParams.get("cursor") ?? undefined,
+    });
+    if (!result.ok) {
+      return apiJson(request, env, { error: result.error, message: result.message }, result.status);
+    }
+    return apiJson(request, env, result.data);
+  }
+
+  if (url.pathname === "/api/wiki/search" && (request.method === "POST" || request.method === "GET")) {
+    if (!isFeatureEnabled(env.SEARCH_CATALOG)) {
+      return apiJson(request, env, { error: "feature_disabled", message: "SEARCH_CATALOG is not enabled" }, 503);
+    }
+    let input: {
+      query: string;
+      mode?: string;
+      prefix?: string;
+      tags?: string[];
+      limit?: number;
+      cursor?: string;
+    };
+    if (request.method === "POST") {
+      const parsed = await readJsonBody<Record<string, unknown>>(request, env);
+      if (!parsed.ok) return parsed.response;
+      input = {
+        query: typeof parsed.data.query === "string" ? parsed.data.query : "",
+        mode: typeof parsed.data.mode === "string" ? parsed.data.mode : undefined,
+        prefix: typeof parsed.data.prefix === "string" ? parsed.data.prefix : undefined,
+        tags: Array.isArray(parsed.data.tags) ? (parsed.data.tags as string[]) : undefined,
+        limit: typeof parsed.data.limit === "number" ? parsed.data.limit : undefined,
+        cursor: typeof parsed.data.cursor === "string" ? parsed.data.cursor : undefined,
+      };
+    } else {
+      const rawLimit = url.searchParams.get("limit");
+      const tags = url.searchParams.getAll("tag").filter(Boolean);
+      input = {
+        query: url.searchParams.get("query") ?? "",
+        mode: url.searchParams.get("mode") ?? undefined,
+        prefix: url.searchParams.get("prefix") ?? undefined,
+        tags: tags.length > 0 ? tags : undefined,
+        limit: rawLimit !== null ? Number(rawLimit) : undefined,
+        cursor: url.searchParams.get("cursor") ?? undefined,
+      };
+    }
+    const result = await hybridSearch(env, principal, input);
+    if (!result.ok) {
+      return apiJson(request, env, { error: result.error, message: result.message }, result.status);
+    }
+    return apiJson(request, env, result.data);
+  }
+
+  if (url.pathname === "/api/wiki/related" && request.method === "GET") {
+    if (!isFeatureEnabled(env.SEARCH_CATALOG)) {
+      return apiJson(request, env, { error: "feature_disabled", message: "SEARCH_CATALOG is not enabled" }, 503);
+    }
+    if (!hasCapability(principal, "document.discover")) {
+      return apiJson(request, env, { error: "scope_forbidden" }, 403);
+    }
+    const rawLimit = url.searchParams.get("limit");
+    const result = await findRelatedDocuments(env, principal, {
+      path: url.searchParams.get("path") ?? "",
+      limit: rawLimit !== null ? Number(rawLimit) : undefined,
+      prefix: url.searchParams.get("prefix") ?? undefined,
+    });
+    if (!result.ok) {
+      return apiJson(request, env, { error: result.error, message: result.message }, result.status);
+    }
+    return apiJson(request, env, result.data);
+  }
+
+  if (url.pathname === "/api/wiki/index/reindex" && request.method === "POST") {
+    if (!isFeatureEnabled(env.SEARCH_CATALOG)) {
+      return apiJson(request, env, { error: "feature_disabled" }, 503);
+    }
+    if (!hasCapability(principal, "index.manage")) {
+      return apiJson(request, env, { error: "scope_forbidden" }, 403);
+    }
+    const parsed = await readJsonBody<Record<string, unknown>>(request, env);
+    if (!parsed.ok) return parsed.response;
+    const result = await submitReindex(env, principal, parsed.data as Parameters<typeof submitReindex>[2]);
+    if (!result.ok) return apiJson(request, env, { error: result.error, message: result.message }, result.status);
+    return apiJson(request, env, result.data);
+  }
+
+  if (url.pathname === "/api/wiki/index/job" && request.method === "GET") {
+    if (!isFeatureEnabled(env.SEARCH_CATALOG)) return apiJson(request, env, { error: "feature_disabled" }, 503);
+    if (!hasCapability(principal, "index.manage")) return apiJson(request, env, { error: "scope_forbidden" }, 403);
+    const result = await getIndexJob(env, principal, url.searchParams.get("job_id") ?? "");
+    if (!result.ok) return apiJson(request, env, { error: result.error, message: result.message }, result.status);
+    return apiJson(request, env, result.data);
+  }
+
+  if (url.pathname === "/api/wiki/index/cancel" && request.method === "POST") {
+    if (!isFeatureEnabled(env.SEARCH_CATALOG)) return apiJson(request, env, { error: "feature_disabled" }, 503);
+    if (!hasCapability(principal, "index.manage")) return apiJson(request, env, { error: "scope_forbidden" }, 403);
+    const parsed = await readJsonBody<{ job_id?: string }>(request, env);
+    if (!parsed.ok) return parsed.response;
+    const result = await cancelIndexJob(env, principal, String(parsed.data.job_id || ""));
+    if (!result.ok) return apiJson(request, env, { error: result.error, message: result.message }, result.status);
+    return apiJson(request, env, result.data);
+  }
+
+  if (url.pathname.startsWith("/api/wiki/structure/") && request.method === "POST") {
+    if (!isFeatureEnabled(env.STRUCTURE_TOOLS)) return apiJson(request, env, { error: "feature_disabled" }, 503);
+    if (!hasCapability(principal, "structure.manage") || !hasCapability(principal, "document.write")) {
+      return apiJson(request, env, { error: "scope_forbidden" }, 403);
+    }
+    const parsed = await readJsonBody<Record<string, unknown>>(request, env);
+    if (!parsed.ok) return parsed.response;
+    let result;
+    if (url.pathname === "/api/wiki/structure/mkdir") {
+      result = await mkdirFolder(env, principal, parsed.data as { path: string });
+    } else if (url.pathname === "/api/wiki/structure/rename") {
+      result = await renameDocument(env, principal, parsed.data as Parameters<typeof renameDocument>[2]);
+    } else if (url.pathname === "/api/wiki/structure/move") {
+      result = await moveDocument(env, principal, parsed.data as Parameters<typeof moveDocument>[2]);
+    } else if (url.pathname === "/api/wiki/structure/folder-move") {
+      result = await moveFolder(env, principal, parsed.data as Parameters<typeof moveFolder>[2]);
+    } else {
+      return apiJson(request, env, { error: "not_found" }, 404);
+    }
+    if (!result.ok) return apiJson(request, env, { error: result.error, message: result.message }, result.status);
+    return apiJson(request, env, result.data);
+  }
+
+  if (url.pathname.startsWith("/api/wiki/history/")) {
+    if (!isFeatureEnabled(env.HISTORY_TOOLS)) return apiJson(request, env, { error: "feature_disabled" }, 503);
+    if (url.pathname === "/api/wiki/history/restore" && request.method === "POST") {
+      if (!hasCapability(principal, "history.restore") || !hasCapability(principal, "history.read") || !hasCapability(principal, "document.write")) {
+        return apiJson(request, env, { error: "scope_forbidden" }, 403);
+      }
+      const parsed = await readJsonBody<Record<string, unknown>>(request, env);
+      if (!parsed.ok) return parsed.response;
+      const result = await restoreVersion(env, principal, parsed.data as Parameters<typeof restoreVersion>[2]);
+      if (!result.ok) return apiJson(request, env, { error: result.error, message: result.message }, result.status);
+      return apiJson(request, env, result.data);
+    }
+    if (!hasCapability(principal, "history.read")) return apiJson(request, env, { error: "scope_forbidden" }, 403);
+    if (url.pathname === "/api/wiki/history/list" && request.method === "GET") {
+      const rawLimit = url.searchParams.get("limit");
+      const result = await listHistory(env, principal, {
+        path: url.searchParams.get("path") ?? "",
+        limit: rawLimit !== null ? Number(rawLimit) : undefined,
+        cursor: url.searchParams.get("cursor") ?? undefined,
+      });
+      if (!result.ok) return apiJson(request, env, { error: result.error, message: result.message }, result.status);
+      return apiJson(request, env, result.data);
+    }
+    if (url.pathname === "/api/wiki/history/version" && request.method === "GET") {
+      const result = await readVersion(env, principal, {
+        path: url.searchParams.get("path") ?? "",
+        version_id: url.searchParams.get("version_id") ?? "",
+      });
+      if (!result.ok) return apiJson(request, env, { error: result.error, message: result.message }, result.status);
+      return apiJson(request, env, result.data);
+    }
+    if (url.pathname === "/api/wiki/history/diff" && request.method === "GET") {
+      const rawLimit = url.searchParams.get("limit");
+      const result = await diffVersions(env, principal, {
+        path: url.searchParams.get("path") ?? "",
+        from_version: url.searchParams.get("from_version") ?? "",
+        to_version: url.searchParams.get("to_version") ?? "",
+        limit: rawLimit !== null ? Number(rawLimit) : undefined,
+      });
+      if (!result.ok) return apiJson(request, env, { error: result.error, message: result.message }, result.status);
+      return apiJson(request, env, result.data);
+    }
+    return apiJson(request, env, { error: "not_found" }, 404);
+  }
+
+  if (url.pathname === "/api/wiki/activity" && request.method === "GET") {
+    if (!isFeatureEnabled(env.HISTORY_TOOLS) && !isFeatureEnabled(env.TRASH_TOOLS)) {
+      return apiJson(request, env, { error: "feature_disabled" }, 503);
+    }
+    if (!hasCapability(principal, "activity.read")) return apiJson(request, env, { error: "scope_forbidden" }, 403);
+    const rawLimit = url.searchParams.get("limit");
+    const result = await listActivity(env, principal, {
+      prefix: url.searchParams.get("prefix") ?? undefined,
+      query: url.searchParams.get("query") ?? undefined,
+      actor: url.searchParams.get("actor") ?? undefined,
+      action: url.searchParams.get("action") ?? undefined,
+      since: url.searchParams.get("since") ?? undefined,
+      until: url.searchParams.get("until") ?? undefined,
+      limit: rawLimit !== null ? Number(rawLimit) : undefined,
+      cursor: url.searchParams.get("cursor") ?? undefined,
+    });
+    if (!result.ok) return apiJson(request, env, { error: result.error, message: result.message }, result.status);
+    return apiJson(request, env, result.data);
+  }
+
+  if (url.pathname.startsWith("/api/wiki/trash/")) {
+    if (!isFeatureEnabled(env.TRASH_TOOLS)) return apiJson(request, env, { error: "feature_disabled" }, 503);
+    if (url.pathname === "/api/wiki/trash/list" && request.method === "GET") {
+      if (!hasCapability(principal, "trash.read")) return apiJson(request, env, { error: "scope_forbidden" }, 403);
+      const rawLimit = url.searchParams.get("limit");
+      const result = await listTrash(env, principal, {
+        prefix: url.searchParams.get("prefix") ?? undefined,
+        limit: rawLimit !== null ? Number(rawLimit) : undefined,
+        cursor: url.searchParams.get("cursor") ?? undefined,
+      });
+      if (!result.ok) return apiJson(request, env, { error: result.error, message: result.message }, result.status);
+      return apiJson(request, env, result.data);
+    }
+    if (url.pathname === "/api/wiki/trash/move" && request.method === "POST") {
+      if (!hasCapability(principal, "trash.move") || !hasCapability(principal, "document.write")) {
+        return apiJson(request, env, { error: "scope_forbidden" }, 403);
+      }
+      const parsed = await readJsonBody<Record<string, unknown>>(request, env);
+      if (!parsed.ok) return parsed.response;
+      const result = await trashDocument(env, principal, parsed.data as Parameters<typeof trashDocument>[2]);
+      if (!result.ok) return apiJson(request, env, { error: result.error, message: result.message }, result.status);
+      return apiJson(request, env, result.data);
+    }
+    if (url.pathname === "/api/wiki/trash/restore" && request.method === "POST") {
+      if (!hasCapability(principal, "trash.restore") || !hasCapability(principal, "document.write")) {
+        return apiJson(request, env, { error: "scope_forbidden" }, 403);
+      }
+      const parsed = await readJsonBody<Record<string, unknown>>(request, env);
+      if (!parsed.ok) return parsed.response;
+      const result = await restoreTrash(env, principal, parsed.data as Parameters<typeof restoreTrash>[2]);
+      if (!result.ok) return apiJson(request, env, { error: result.error, message: result.message }, result.status);
+      return apiJson(request, env, result.data);
+    }
+    return apiJson(request, env, { error: "not_found" }, 404);
+  }
+
+  if (url.pathname === "/api/wiki/index/status" && request.method === "GET") {
+    if (!isFeatureEnabled(env.SEARCH_CATALOG)) {
+      return apiJson(request, env, { error: "feature_disabled", message: "SEARCH_CATALOG is not enabled" }, 503);
+    }
+    const result = await getIndexStatus(env, principal, {
+      prefix: url.searchParams.get("prefix") ?? undefined,
+    });
+    if (!result.ok) {
+      return apiJson(request, env, { error: result.error, message: result.message }, result.status);
+    }
+    return apiJson(request, env, result.data);
+  }
+
   if (url.pathname.startsWith("/api/wiki/")) {
     const r2Key = sanitizeStorageKey(prefix, url.pathname.slice("/api/wiki/".length));
     if (!r2Key) {
       return apiJson(request, env, { error: "invalid_path", message: "Wiki path must be a safe relative .md path" }, 400);
     }
     const relativePath = r2Key.slice(prefix.length);
-    if (auth.role === "agent" && (/^(?:inbox|agents|raw)\//i.test(relativePath) ||
-        /^(?:AGENTS|log)\.md$/i.test(relativePath) ||
-        relativePath.split("/").some(part => /^[._]/.test(part)))) {
+    if (
+      auth.role === "agent" &&
+      (isProtectedRelativePath(relativePath) ||
+        !isPathWithinAllowedPrefixes(relativePath, principal.allowedPrefixes))
+    ) {
       return apiJson(request, env, { error: "forbidden" }, 403);
     }
 
@@ -611,24 +1393,48 @@ async function handleApi(request: Request, env: Env, url: URL, ctx: RateContext)
       if (parsed.data.content.length > MAX_WIKI_CONTENT_CHARS) {
         return apiJson(request, env, { error: "content_too_large", max_chars: MAX_WIKI_CONTENT_CHARS }, 413);
       }
-      const ifMatch = normalizeEtag(request.headers.get("If-Match"));
-      if (ifMatch) {
-        const current = await bucket.get(r2Key);
-        if (!current) {
-          return apiJson(request, env, { error: "precondition_failed", message: "Page does not exist for If-Match update" }, 412);
-        }
-        if (ifMatch !== "*" && normalizeEtag(current.etag) !== ifMatch) {
-          return apiJson(request, env, { error: "conflict", message: "File was modified by another agent", current_etag: current.etag }, 409);
-        }
-      }
-      const saved = await bucket.put(r2Key, parsed.data.content);
+      const condition = wikiCondition(request.headers);
+      if (!condition) return apiJson(request, env, {
+        error: "precondition_required", message: "Use If-Match with one strong ETag or If-None-Match: * for create"
+      }, 428);
+      const saved = await bucket.put(r2Key, parsed.data.content, condition);
+      if (!saved) return apiJson(request, env, { error: "conflict", message: "Read the page again and merge changes" }, 412);
       const summary = typeof parsed.data.summary === "string" ? parsed.data.summary : "Updated wiki page";
       await appendWikiLog(bucket, prefix, actorId, "WRITE_WIKI", relativePath, summary);
+      const isCreate = request.headers.get("if-none-match") === "*";
+      const revHook = (isFeatureEnabled(env.HISTORY_TOOLS) || isFeatureEnabled(env.TRASH_TOOLS)) && env.SEARCH_DB
+        ? await recordRevision(env, {
+            relativePath,
+            content: parsed.data.content,
+            etag: saved?.etag ?? null,
+            parentEtag: request.headers.get("if-match")?.replace(/^"|"$/g, "") ?? null,
+            actorType: auth.role,
+            actorId,
+            actorLabel: principal.label,
+            channel: auth.role === "human" ? "web" : "mcp",
+            action: isCreate ? "create" : "update",
+            summary,
+          })
+        : null;
+      const catalogHook = isFeatureEnabled(env.SEARCH_CATALOG) && env.SEARCH_DB
+        ? await recordWriteAndEnqueue(env, {
+            relativePath,
+            content: parsed.data.content,
+            etag: saved?.etag ?? null,
+            actorId,
+            actorLabel: principal.label,
+          })
+        : null;
+      if (catalogHook?.event_id && isFeatureEnabled(env.AUTO_INDEX)) {
+        ctx.waitUntil(drainOutbox(env, 5).then(() => {}, () => {}));
+      }
       return apiJson(request, env, {
         ok: true,
         key: r2Key,
         etag: saved?.etag ?? null,
         updated_by: actorId,
+        ...(catalogHook ? { index_state: catalogHook.index_state, job_id: catalogHook.event_id } : {}),
+        ...(revHook ? { revision_id: revHook.revision_id, version: revHook.rev_num } : {}),
       });
     }
 
@@ -674,7 +1480,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx: RateContext)
 
     const rawKey = `raw/${cleanName}`;
     if (auth.scope && assignedTo) return apiJson(request, env, { error: "scope_forbidden" }, 403);
-    await bucket.put(rawKey, parsed.data.content);
+    if (!await bucket.put(rawKey, parsed.data.content, createOnly)) return apiJson(request, env, {error:"source_exists"}, 409);
     await appendWikiLog(bucket, prefix, actorId, "INGEST_RAW", rawKey, note || "Ingested new raw source");
 
     if (assignedTo) {
@@ -751,9 +1557,8 @@ async function handleApi(request: Request, env: Env, url: URL, ctx: RateContext)
       "",
     ].join("\n");
     const agentKey = `${prefix}agents/${targetId}.md`;
-    await bucket.put(agentKey, agentMarkdown);
-    const existingInbox = await bucket.get(`${prefix}inbox/${targetId}.md`);
-    if (!existingInbox) await bucket.put(`${prefix}inbox/${targetId}.md`, `# Inbox: ${targetId}\n\n`);
+    if (!await bucket.put(agentKey, agentMarkdown, createOnly)) return apiJson(request, env, {error:"agent_exists"}, 409);
+    await bucket.put(`${prefix}inbox/${targetId}.md`, `# Inbox: ${targetId}\n\n`, createOnly);
     await appendWikiLog(bucket, prefix, actorId, "AGENT_REGISTER", `agents/${targetId}.md`, `Registered with capabilities: ${capabilities.join(", ") || "none"}`);
     return apiJson(request, env, { ok: true, agent_id: targetId, profile_key: agentKey });
   }
@@ -874,7 +1679,7 @@ export default {
             return apiJson(request, env, { error: "origin_forbidden" }, 403);
           }
         }
-        const scope = url.pathname.startsWith("/api/auth/") ? "auth" : "api";
+        const scope = url.pathname.startsWith("/api/auth/") || url.pathname.startsWith("/api/admin/") ? "auth" : "api";
         if (request.method !== "OPTIONS" && await shouldLimit(ctx, env, request, scope)) {
           return apiJson(request, env, { error: "rate_limited" }, 429, { "retry-after": "60" });
         }

@@ -181,3 +181,33 @@ test("preflight, assets and disabled mode skip counting", async () => {
     assert.deepEqual(result.keys, []);
   }
 });
+
+test("actor quota is isolated, retries are bounded, denied traffic never hits storage",async () => {
+  const {env,send,reads}=guarded();
+  env.BURST_MODE="off";
+  env.ACTOR_MODE="enforce";
+  const ids = new Set();
+  env.ACTOR_READ={limit:async ({key})=>{
+    const success=!ids.has(key);
+    ids.add(key);
+    return {success};
+  }};
+  assert.equal((await send(1)).status,200);
+  const start=performance.now();
+  for(let i=0;i<20;i++){
+    const res=await send(1);
+    assert.equal(res.status,429);
+    assert.equal(res.headers.get("retry-after"),"60");
+  }
+  console.log(JSON.stringify({fixtureRequests:20,elapsedMs:Math.round(performance.now()-start)}));
+  assert.equal((await send(2)).status,200);
+  assert.equal(reads(),2);
+  assert.equal(ids.size,2);
+  assert.doesNotMatch([...ids].join(" "),/agent-|xxxxxxxx/);
+  assert.equal((await send(1,"/api/wiki/a.md","PUT")).status,429);
+});
+test("enforced login and admin reject missing and unavailable limiters",async()=>{
+  for(const path of ["/api/auth/google","/api/admin/keys"]) for (const mode of ["throw","missing"]){
+    assert.equal((await run("auth",path,mode)).response.status,429);
+  }
+});

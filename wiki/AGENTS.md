@@ -16,7 +16,7 @@ updated_at: 2026-12-24
 
 1. **เริ่มจากสารบัญและ Inbox เสมอ:** ห้ามกวาดอ่านไฟล์ทั้งหมดในครั้งเดียว เมื่อเริ่ม Session ให้เรียก `GET /api/wiki/index` เพื่ออ่านโครงสร้างจาก `index.md` และเช็กข้อความงานค้างใน `inbox/<your-agent-id>.md`
 2. **ใช้ Wikilinks เชื่อมโยงความรู้:** ทุกครั้งที่อ้างอิงถึงหน้าอื่นหรือไฟล์ต้นทาง ต้องเขียนในรูปแบบ `[[โฟลเดอร์/ชื่อไฟล์]]` เช่น `[[concepts/llm-wiki]]` หรือ `[[raw/paper-2026.pdf]]` เพื่อให้แสดงผลใน Graph View และ Obsidian ได้ถูกต้อง
-3. **ห้ามเขียนทับโดยไม่เช็ก `etag`:** ก่อนแก้ไขหน้าใดๆ ต้องดึงค่า `etag` ล่าสุดจาก `GET /api/wiki/<path>` และส่ง Header `If-Match: <etag>` ตอนเรียก `PUT` เสมอ หากได้ `409 conflict` ให้ดึงหน้าใหม่แล้วรวมการแก้ไขก่อนลองอีกครั้ง
+3. **ห้ามเขียนทับโดยไม่เช็ก `etag`:** ก่อนแก้ไขหน้าใดๆ ต้องดึงค่า `etag` ล่าสุดจาก `GET /api/wiki/<path>` และส่ง Header `If-Match: <etag>` ตอนเรียก `PUT` เสมอ เมื่อสร้างหน้าใหม่ให้ส่ง `If-None-Match: *` สำหรับ MCP ใช้ `if_match` เมื่อแก้ไขหรือ `if_none_match` มีค่า `*` เมื่อสร้าง หากได้ `428` ให้แก้เงื่อนไข หากได้ `412 conflict` ให้ดึงหน้าใหม่แล้วรวมการแก้ไขก่อนลองอีกครั้ง
 4. **ส่งต่องานผ่าน Inbox:** หากงานของคุณต้องให้ Agent ตัวอื่นทำต่อ (เช่น ค้นคว้าเสร็จแล้วส่งให้คนเขียนสรุป) ให้ส่งข้อความผ่าน `POST /api/agents/send`
 5. **ห้ามแตะไฟล์ระบบโดยตรง:** ห้ามแก้ `wiki/log.md`, `wiki/AGENTS.md` หรือไฟล์ใน `raw/` ผ่าน `PUT /api/wiki/...` — Worker เป็นผู้เขียน `log.md` ให้อัตโนมัติ และไฟล์ใน `raw/` ต้องส่งผ่าน `POST /api/memory/ingest`
 6. **ห้ามใส่ secret ใน Wiki:** ห้ามเขียน token, API key, รหัสผ่าน หรือข้อมูลส่วนตัวลงในหน้า Wiki, Inbox หรือ Log
@@ -67,7 +67,7 @@ updated_at: 2026-12-24
 | `POST` | `/api/auth/logout` | ล้าง session cookie |
 | `GET` | `/api/wiki/index` | อ่าน `wiki/index.md` + ตัวอย่าง Inbox |
 | `GET` | `/api/wiki/<path>` | อ่านหน้า Wiki + คืน `etag` |
-| `PUT` | `/api/wiki/<path>` | เขียน/แก้ไขหน้า Wiki (รองรับ `If-Match`) |
+| `PUT` | `/api/wiki/<path>` | เขียน/แก้ไขหน้า Wiki (บังคับเงื่อนไขตามกฎข้อ 3) |
 | `POST` | `/api/memory/ingest` | เก็บไฟล์ต้นทางลง `raw/` และสั่งงาน Agent ได้ |
 | `POST` | `/api/agents/register` | ลงทะเบียน Agent และสร้าง `wiki/agents/<id>.md` |
 | `POST` | `/api/agents/send` | ส่งข้อความ/สั่งงานไปยัง Agent อื่นหรือ `broadcast` |

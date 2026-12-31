@@ -1,0 +1,325 @@
+/**
+ * SARN — Provider-Agnostic Embedding Provider Adapter (M3)
+ *
+ * Primary adapter: 9Router Gateway (server-side approved HTTPS URL + Worker secret).
+ * Alternative adapter: Cloudflare Workers AI (@cf/baai/bge-m3, 1024 dims).
+ *
+ * Security invariants:
+ * - Agents NEVER supply arbitrary URLs, keys, or models per request.
+ * - Redirects are disabled (redirect: "error") to prevent SSRF pivots.
+ * - Output vectors are strictly validated for cardinality, finite numbers,
+ *   expected dimensions, and Vectorize max dimension limit (1536).
+ * - Connectivity tests use ONLY harmless synthetic inputs, never real Wiki text.
+ */
+
+import type { Env } from "../types";
+import { CHUNKER_VERSION } from "./markdown";
+
+export const MAX_VECTORIZE_DIMENSIONS = 1536;
+const MAX_BATCH_TEXTS = 32;
+const EMBED_TIMEOUT_MS = 15_000;
+
+export interface EmbeddingProvider {
+  readonly provider: "9router" | "workers_ai";
+  readonly model: string;
+  readonly dimensions: number;
+  readonly metric: "cosine";
+  readonly generation: string;
+  embed(texts: string[], purpose: "document" | "query"): Promise<number[][]>;
+}
+
+export interface EmbeddingProfileRecord {
+  profile_id: string;
+  provider: "9router" | "workers_ai";
+  base_url: string | null;
+  credential_ref: string | null;
+  model_id: string;
+  upstream_identity: string | null;
+  expected_dimensions: number;
+  metric: "cosine";
+  enabled: number;
+  auto_index: number;
+  daily_token_budget: number;
+  updated_by: string;
+  updated_at: number;
+}
+
+export function buildGenerationId(
+  provider: string,
+  model: string,
+  dimensions: number,
+  upstream?: string | null,
+): string {
+  const safe = (v: string) => v.toLowerCase().replace(/[^a-z0-9._-]+/g, "-").slice(0, 48);
+  const parts = [safe(provider), safe(model), `d${dimensions}`, CHUNKER_VERSION];
+  if (upstream) parts.splice(1, 0, safe(upstream));
+  return parts.join(":");
+}
+
+/**
+ * Validates that a 9Router base URL is an approved HTTPS endpoint (or localhost
+ * only in isolated local tests) with no embedded credentials or private IP literals.
+ */
+export function validateApprovedBaseUrl(rawUrl: string): string | null {
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.username || parsed.password) return null;
+    if (parsed.search || parsed.hash) return null;
+    const isHttps = parsed.protocol === "https:";
+    const isLocalTest =
+      parsed.protocol === "http:" &&
+      (parsed.hostname === "127.0.0.1" || parsed.hostname === "localhost");
+    if (!isHttps && !isLocalTest) return null;
+    // Block link-local / metadata IP literals (e.g. 169.254.169.254).
+    if (/^(?:169\.254\.|10\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.|0\.)/.test(parsed.hostname)) {
+      return null;
+    }
+    return parsed.toString().replace(/\/+$/, "");
+  } catch {
+    return null;
+  }
+}
+
+function validateVectors(vectors: unknown, expectedCount: number, expectedDims: number): number[][] {
+  if (!Array.isArray(vectors) || vectors.length !== expectedCount) {
+    throw new Error("embedding_cardinality_mismatch");
+  }
+  if (expectedDims < 1 || expectedDims > MAX_VECTORIZE_DIMENSIONS) {
+    throw new Error("embedding_dimensions_unsupported");
+  }
+  const out: number[][] = [];
+  for (const vec of vectors) {
+    if (!Array.isArray(vec) || vec.length !== expectedDims) {
+      throw new Error("embedding_dimension_mismatch");
+    }
+    for (let i = 0; i < vec.length; i++) {
+      const v = vec[i];
+      if (typeof v !== "number" || !Number.isFinite(v)) {
+        throw new Error("embedding_non_finite_value");
+      }
+    }
+    out.push(vec as number[]);
+  }
+  return out;
+}
+
+export class NineRouterEmbeddingProvider implements EmbeddingProvider {
+  readonly provider = "9router" as const;
+  readonly metric = "cosine" as const;
+  readonly generation: string;
+  private readonly baseUrl: string;
+  private readonly apiKey: string | undefined;
+  private readonly fetchImpl: typeof fetch;
+
+  constructor(options: {
+    baseUrl: string;
+    apiKey?: string;
+    model: string;
+    dimensions: number;
+    upstreamIdentity?: string | null;
+    fetchImpl?: typeof fetch;
+  }) {
+    const validated = validateApprovedBaseUrl(options.baseUrl);
+    if (!validated) throw new Error("invalid_9router_base_url");
+    if (options.dimensions < 1 || options.dimensions > MAX_VECTORIZE_DIMENSIONS) {
+      throw new Error("unsupported_dimensions");
+    }
+    this.baseUrl = validated;
+    this.apiKey = options.apiKey;
+    this.model = options.model;
+    this.dimensions = options.dimensions;
+    this.generation = buildGenerationId("9router", options.model, options.dimensions, options.upstreamIdentity);
+    this.fetchImpl = options.fetchImpl ?? fetch;
+  }
+
+  readonly model: string;
+  readonly dimensions: number;
+
+  private headers(): Record<string, string> {
+    const h: Record<string, string> = {
+      "content-type": "application/json",
+      accept: "application/json",
+    };
+    if (this.apiKey) h.authorization = `Bearer ${this.apiKey}`;
+    return h;
+  }
+
+  async discoverModels(): Promise<Array<{ id: string; dimensions?: number; owned_by?: string }>> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), EMBED_TIMEOUT_MS);
+    try {
+      const res = await this.fetchImpl(`${this.baseUrl}/models/embedding`, {
+        method: "GET",
+        headers: this.headers(),
+        redirect: "error",
+        signal: controller.signal,
+      });
+      if (!res.ok) throw new Error(`provider_http_${res.status}`);
+      const json = (await res.json()) as { data?: Array<{ id?: unknown; dimensions?: unknown; owned_by?: unknown }> };
+      if (!Array.isArray(json?.data)) throw new Error("invalid_model_list");
+      return json.data
+        .filter((m) => typeof m?.id === "string" && m.id.length > 0)
+        .map((m) => ({
+          id: String(m.id),
+          ...(typeof m.dimensions === "number" ? { dimensions: m.dimensions } : {}),
+          ...(typeof m.owned_by === "string" ? { owned_by: m.owned_by } : {}),
+        }));
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async embed(texts: string[], _purpose: "document" | "query"): Promise<number[][]> {
+    if (texts.length === 0) return [];
+    if (texts.length > MAX_BATCH_TEXTS) throw new Error("batch_too_large");
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), EMBED_TIMEOUT_MS);
+    try {
+      const res = await this.fetchImpl(`${this.baseUrl}/embeddings`, {
+        method: "POST",
+        headers: this.headers(),
+        redirect: "error",
+        signal: controller.signal,
+        body: JSON.stringify({
+          model: this.model,
+          input: texts,
+          encoding_format: "float",
+        }),
+      });
+      if (!res.ok) throw new Error(`provider_http_${res.status}`);
+      const json = (await res.json()) as {
+        data?: Array<{ index?: unknown; embedding?: unknown }>;
+        model?: unknown;
+      };
+      if (!Array.isArray(json?.data)) throw new Error("invalid_embedding_response");
+
+      // Order by data[].index to guard against out-of-order provider payloads.
+      const ordered: unknown[] = new Array(texts.length);
+      for (const item of json.data) {
+        if (typeof item?.index !== "number" || item.index < 0 || item.index >= texts.length) {
+          throw new Error("invalid_embedding_index");
+        }
+        ordered[item.index] = item.embedding;
+      }
+      return validateVectors(ordered, texts.length, this.dimensions);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+}
+
+export class WorkersAiEmbeddingProvider implements EmbeddingProvider {
+  readonly provider = "workers_ai" as const;
+  readonly model: string;
+  readonly dimensions: number;
+  readonly metric = "cosine" as const;
+  readonly generation: string;
+  private readonly ai: NonNullable<Env["AI"]>;
+
+  constructor(ai: NonNullable<Env["AI"]>, model = "@cf/baai/bge-m3", dimensions = 1024) {
+    if (dimensions < 1 || dimensions > MAX_VECTORIZE_DIMENSIONS) {
+      throw new Error("unsupported_dimensions");
+    }
+    this.ai = ai;
+    this.model = model;
+    this.dimensions = dimensions;
+    this.generation = buildGenerationId("workers_ai", model, dimensions);
+  }
+
+  async embed(texts: string[], _purpose: "document" | "query"): Promise<number[][]> {
+    if (texts.length === 0) return [];
+    if (texts.length > MAX_BATCH_TEXTS) throw new Error("batch_too_large");
+    const res = await this.ai.run(this.model, { text: texts });
+    return validateVectors(res?.data, texts.length, this.dimensions);
+  }
+}
+
+/**
+ * Resolves the active server-side EmbeddingProvider from D1 profile or env vars.
+ * Returns null if no embedding provider is configured/enabled.
+ */
+export async function resolveActiveEmbeddingProvider(
+  env: Env,
+  fetchImpl?: typeof fetch,
+): Promise<EmbeddingProvider | null> {
+  if (env.SEARCH_DB) {
+    try {
+      const profile = await env.SEARCH_DB.prepare(
+        "SELECT * FROM embedding_profiles WHERE enabled = 1 ORDER BY updated_at DESC LIMIT 1",
+      ).first<EmbeddingProfileRecord>();
+      if (profile) {
+        if (profile.provider === "9router" && profile.base_url) {
+          return new NineRouterEmbeddingProvider({
+            baseUrl: profile.base_url,
+            apiKey: env.NINEROUTER_EMBEDDING_KEY,
+            model: profile.model_id,
+            dimensions: profile.expected_dimensions,
+            upstreamIdentity: profile.upstream_identity,
+            fetchImpl,
+          });
+        }
+        if (profile.provider === "workers_ai" && env.AI) {
+          return new WorkersAiEmbeddingProvider(env.AI, profile.model_id, profile.expected_dimensions);
+        }
+      }
+    } catch {
+      // Fall through to env configuration if table is not initialized.
+    }
+  }
+
+  if (env.NINEROUTER_BASE_URL && env.NINEROUTER_EMBEDDING_MODEL) {
+    return new NineRouterEmbeddingProvider({
+      baseUrl: env.NINEROUTER_BASE_URL,
+      apiKey: env.NINEROUTER_EMBEDDING_KEY,
+      model: env.NINEROUTER_EMBEDDING_MODEL,
+      dimensions: 1024,
+      fetchImpl,
+    });
+  }
+  if (env.AI) {
+    return new WorkersAiEmbeddingProvider(env.AI);
+  }
+  return null;
+}
+
+/**
+ * Runs a harmless synthetic connectivity & consistency test against a 9Router
+ * or Workers AI provider. NEVER sends real Wiki content or logs vectors/keys.
+ */
+export async function runSyntheticEmbeddingTest(provider: EmbeddingProvider): Promise<{
+  ok: true;
+  provider: string;
+  model: string;
+  dimensions: number;
+  generation: string;
+  latency_ms: number;
+  consistency_cosine: number;
+}> {
+  const start = Date.now();
+  const vectors = await provider.embed(
+    ["SARN synthetic connection test", "SARN synthetic connection test"],
+    "query",
+  );
+  const latencyMs = Math.max(0, Date.now() - start);
+  const [a, b] = vectors;
+  let dot = 0;
+  let na = 0;
+  let nb = 0;
+  for (let i = 0; i < a.length; i++) {
+    dot += a[i] * b[i];
+    na += a[i] * a[i];
+    nb += b[i] * b[i];
+  }
+  const denom = Math.sqrt(na) * Math.sqrt(nb);
+  const cosine = denom > 0 ? Math.round((dot / denom) * 10000) / 10000 : 0;
+  return {
+    ok: true,
+    provider: provider.provider,
+    model: provider.model,
+    dimensions: provider.dimensions,
+    generation: provider.generation,
+    latency_ms: latencyMs,
+    consistency_cosine: cosine,
+  };
+}

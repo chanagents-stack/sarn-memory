@@ -19,6 +19,7 @@ import {
 import { accountTotp, consumeStep, factorId, maxAttempts, reserveAttempt, revoke, revoked, sessionId } from "../security/auth-state";
 import { overloaded } from "../middleware/rate-observe";
 import { managedAuth, manageKeys } from "./keys.routes";
+import { handleEmbeddingAdmin } from "./embedding-admin.routes";
 import { readBoundedJson, BodyTooLarge } from "../middleware/body";
 
 const SESSION_COOKIE = "sarn_session";
@@ -701,6 +702,9 @@ export async function handleAuthRoutes(
   switch (url.pathname) {
     case "/api/admin/keys":
       return manageKeys(request, env, await readSession(request, env));
+    case "/api/admin/embedding/profile":
+    case "/api/admin/embedding/test":
+      return handleEmbeddingAdmin(request, env, await readSession(request, env), url.pathname);
     case "/api/auth/google":
       return request.method === "GET"
         ? handleGoogleLogin(request, env, url)

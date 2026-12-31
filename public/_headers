@@ -3,6 +3,8 @@
   X-Content-Type-Options: nosniff
   Content-Security-Policy: frame-ancestors 'none'; object-src 'none'; base-uri 'self'
   Referrer-Policy: strict-origin-when-cross-origin
+  Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=()
+  Content-Security-Policy-Report-Only: default-src 'self'; script-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: https://lh3.googleusercontent.com; connect-src 'self'; form-action 'self'; frame-src 'none'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'
 
 # A separate static document. No fetch, XHR, sockets, frames or form submissions.
 /wiki/*

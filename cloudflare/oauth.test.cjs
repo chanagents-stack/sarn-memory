@@ -66,6 +66,16 @@ test("SARN OAuth lifecycle, scope isolation, revocation and legacy compatibility
       );
     return r;
   };
+  const plain = base.replace("https:", "http:");
+  await check(await mf.dispatchFetch(plain + "/", {redirect:"manual"}),308);
+  await check(await mf.dispatchFetch(plain + "/api/wiki/index", {redirect:"manual"}),400);
+  for (const target of ["/api/wiki/index","/api/auth/me","/api/graph"]) {
+    const denied=await check(await send(target),401);
+    assert.match(denied.headers.get("cache-control"),/no-store/);
+    assert.equal(denied.headers.get("strict-transport-security"),"max-age=86400");
+    assert.match(denied.headers.get("permissions-policy"),/camera=/);
+    assert.match(denied.headers.get("content-security-policy"),/default-src 'none'/);
+  }
   const unauth = await check(await list(), 401);
   assert.match(unauth.headers.get("WWW-Authenticate"), /resource_metadata/);
   assert.equal(
@@ -158,6 +168,8 @@ test("SARN OAuth lifecycle, scope isolation, revocation and legacy compatibility
       redirect_uri,
       code_verifier,
     });
+  await check(await send(path.replace(encodeURIComponent(resource), encodeURIComponent("https://example.org/mcp"))),400);
+  await check(await list("foreign-issuer-token"),401);
   const badCode = await exchange({});
   assert(
     (
@@ -169,6 +181,8 @@ test("SARN OAuth lifecycle, scope isolation, revocation and legacy compatibility
       })
     ).status >= 400,
   );
+  const wrongTarget = await exchange({});
+  assert((await token({grant_type:"authorization_code",code:wrongTarget,redirect_uri,code_verifier,resource:base+"/api/mcp"})).status >= 400);
   const code = await exchange({});
   const tokens = await (await check(await redeem(code))).json();
   assert(
@@ -212,28 +226,14 @@ test("SARN OAuth lifecycle, scope isolation, revocation and legacy compatibility
   await check(await list(refreshed.access_token), 401);
   await check(await token({grant_type:"refresh_token",refresh_token:refreshed.refresh_token}), 400);
   await check(await list(key, "/api/mcp"), 401);
-  const legacy = await (
-    await check(
-      await redeem(
-        await exchange({ key: old, agent: "alpha", permission: "edit" }),
-      ),
-    )
-  ).json();
-  assert.match(
-    await (await check(await list(legacy.access_token))).text(),
-    /wiki_write/,
-  );
+  await check(await grant({ key: old, agent: "alpha", permission: "edit" }), 400);
   await check(await list(old, "/api/mcp", { "X-Sarn-Agent-Id": "alpha" }));
   assert((await redeem(code)).status >= 400);
-  await db
-    .prepare("UPDATE agent_keys SET scope='ingest',revoked_at=NULL")
-    .run();
-  const ingest = await (
-    await check(await redeem(await exchange({ permission: "ingest" })))
-  ).json();
-  const tools = await (await check(await list(ingest.access_token))).text();
-  assert.match(tools, /memory_ingest/);
-  assert.doesNotMatch(tools, /wiki_write|wiki_read|wiki_index/);
-  await db.prepare("UPDATE agent_keys SET expires_at=1").run();
-  await check(await list(ingest.access_token), 401);
+  for (const permission of ["edit","ingest"]) {
+    await db.prepare("UPDATE agent_keys SET scope=?,revoked_at=NULL").bind(permission).run();
+    await check(await grant({permission}),403);
+    await check(await grant({permission:"read"}),403);
+  }
+  await db.prepare("UPDATE agent_keys SET scope='read',expires_at=1").run();
+  await check(await grant(),401);
 });

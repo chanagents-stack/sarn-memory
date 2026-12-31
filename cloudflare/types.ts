@@ -18,25 +18,88 @@ export interface R2ObjectBody {
 export interface R2Object {
   etag: string;
   httpEtag?: string;
+  size?: number;
+  uploaded?: Date;
+}
+
+export interface R2ListedObject {
+  key: string;
+  size: number;
+  etag?: string;
+  uploaded: Date;
 }
 
 export interface R2Bucket {
   get(key: string): Promise<R2ObjectBody | null>;
-  put(key: string, value: string): Promise<R2Object | null>;
+  head?(key: string): Promise<R2Object | null>;
+  put(key: string, value: string, options?: { onlyIf: { etagMatches: string } | { etagDoesNotMatch: string } }): Promise<R2Object | null>;
   delete(key: string): Promise<void>;
-  list(options?: { prefix?: string; limit?: number }): Promise<{
+  list(options?: { prefix?: string; limit?: number; cursor?: string }): Promise<{
     truncated?: boolean;
-    objects: Array<{ key: string; size: number; uploaded: Date }>;
+    cursor?: string;
+    objects: R2ListedObject[];
   }>;
+}
+
+export interface D1StatementLike {
+  bind(...values: (string | number | null)[]): D1StatementLike;
+  first<T = Record<string, unknown>>(): Promise<T | null>;
+  all<T = Record<string, unknown>>(): Promise<{ results: T[] }>;
+  run(): Promise<{ meta: { changes: number } }>;
+}
+
+export interface D1DatabaseLike {
+  prepare(sql: string): D1StatementLike;
+  batch?<T = unknown>(statements: D1StatementLike[]): Promise<T[]>;
+  exec?(sql: string): Promise<unknown>;
+}
+
+export interface VectorizeMatch {
+  id: string;
+  score: number;
+  metadata?: Record<string, string | number | boolean>;
+}
+
+export interface VectorizeIndexLike {
+  upsert(vectors: Array<{ id: string; values: number[]; metadata?: Record<string, string | number | boolean> }>): Promise<unknown>;
+  deleteByIds(ids: string[]): Promise<unknown>;
+  query(
+    vector: number[],
+    options?: { topK?: number; filter?: Record<string, unknown>; returnMetadata?: string | boolean },
+  ): Promise<{ matches: VectorizeMatch[] }>;
+}
+
+export interface AiBindingLike {
+  run(model: string, inputs: Record<string, unknown>): Promise<{ data?: number[][] }>;
 }
 
 export interface Env extends RateConfig {
   KEY_ADMIN_EMAILS?: string;
-  KEY_DB?: { prepare(sql: string): KeyStatement };
+  /** Human-only Super Admin / Owner emails (L6). Defaults to KEY_ADMIN_EMAILS if unset. */
+  OWNER_EMAILS?: string;
+  KEY_DB?: D1DatabaseLike;
+  /** Separate D1 database for wiki catalog, FTS5 search, outbox, jobs, history, and trash. */
+  SEARCH_DB?: D1DatabaseLike;
+  /** Optional Cloudflare Vectorize index for versioned semantic search. */
+  WIKI_VECTORIZE?: VectorizeIndexLike;
+  /** Optional Cloudflare Workers AI binding for fallback embeddings (@cf/baai/bge-m3). */
+  AI?: AiBindingLike;
   ASSETS: Fetcher;
   WIKI_BUCKET?: R2Bucket;
   WIKI_PREFIX?: string;
   AUTH_MODE?: string;
+  /** Feature flags (default disabled for backward compatibility). */
+  SEARCH_CATALOG?: string;
+  SEARCH_VECTOR?: string;
+  AUTO_INDEX?: string;
+  STRUCTURE_TOOLS?: string;
+  HISTORY_TOOLS?: string;
+  TRASH_TOOLS?: string;
+  RBAC_V2?: string;
+  /** Optional 9Router server-side embedding config (never exposed to agents). */
+  NINEROUTER_BASE_URL?: string;
+  NINEROUTER_EMBEDDING_KEY?: string;
+  NINEROUTER_EMBEDDING_MODEL?: string;
   /** Comma-separated browser origins allowed to call the API. */
   ALLOWED_ORIGIN?: string;
   /** Legacy comma-separated alias kept for older deployments. */
@@ -101,10 +164,21 @@ interface KeyStatement {
   run(): Promise<{ meta: { changes: number } }>;
 }
 export type KeyScope = "read" | "edit" | "ingest";
+export type RolePreset = "L1" | "L2" | "L3" | "L4";
 export type AuthRole = "agent" | "human" | "none";
 
 export type AuthResult =
-  | { ok: true; actor: string; role: "agent" | "human"; scope?: KeyScope }
+  | {
+      ok: true;
+      actor: string;
+      role: "agent" | "human";
+      scope?: KeyScope;
+      preset?: RolePreset;
+      capabilities?: string[];
+      allowedPrefixes?: string[];
+      keyId?: string;
+      label?: string;
+    }
   | {
       ok: false;
       status: number;
