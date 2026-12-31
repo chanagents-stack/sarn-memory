@@ -142,7 +142,7 @@ CREATE TABLE IF NOT EXISTS reconcile_state (
 -- M3: Server-side embedding provider connection profiles (NEVER stores plaintext secrets).
 CREATE TABLE IF NOT EXISTS embedding_profiles (
   profile_id TEXT PRIMARY KEY NOT NULL,
-  provider TEXT NOT NULL CHECK(provider IN ('9router','workers_ai')),
+  provider TEXT NOT NULL CHECK(provider IN ('9router','vercel_ai_gateway','workers_ai')),
   base_url TEXT,
   credential_ref TEXT,
   model_id TEXT NOT NULL,

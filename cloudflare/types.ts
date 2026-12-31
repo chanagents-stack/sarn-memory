@@ -112,6 +112,7 @@ export interface Env extends RateConfig {
   NINEROUTER_EMBEDDING_MODEL?: string;
   NINEROUTER_CF_ACCESS_CLIENT_ID?: string;
   NINEROUTER_CF_ACCESS_CLIENT_SECRET?: string;
+  VERCEL_AI_GATEWAY_API_KEY?: string;
   /** Comma-separated browser origins allowed to call the API. */
   ALLOWED_ORIGIN?: string;
   /** Legacy comma-separated alias kept for older deployments. */

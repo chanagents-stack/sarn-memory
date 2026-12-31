@@ -80,7 +80,7 @@ export async function hybridSearch(
     if (err instanceof Error && err.name === "AbortError") return "provider_timeout";
     if (err instanceof SyntaxError) return "invalid_embedding_response";
     const msg = err instanceof Error ? err.message : "";
-    if (/^(?:provider_http_[1-5][0-9]{2}|provider_redirect_blocked|provider_timeout|invalid_embedding_response|invalid_embedding_index|embedding_dimension_mismatch|embedding_cardinality_mismatch|embedding_non_finite_value|embedding_dimensions_unsupported|batch_too_large)$/.test(msg)) {
+    if (/^(?:provider_http_[1-5][0-9]{2}(?:_[a-z_]+)?|provider_redirect_blocked|provider_timeout|invalid_embedding_response|invalid_embedding_index|embedding_dimension_mismatch|embedding_cardinality_mismatch|embedding_non_finite_value|embedding_dimensions_unsupported|batch_too_large)$/.test(msg)) {
       return msg;
     }
     if (err instanceof TypeError) return "provider_unreachable";

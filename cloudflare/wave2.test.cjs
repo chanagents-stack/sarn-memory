@@ -7,6 +7,7 @@ const { Miniflare, convertV4MiniflareOptions } =
   require("node:module").createRequire(require.resolve("wrangler"))("miniflare");
 const {
   NineRouterEmbeddingProvider,
+  VercelAiGatewayEmbeddingProvider,
   WorkersAiEmbeddingProvider,
   runSyntheticEmbeddingTest,
   validateApprovedBaseUrl,
@@ -14,7 +15,7 @@ const {
 } = require("../.wrangler/rate-test/services/embedding.js");
 const { hybridSearch, findRelatedDocuments } = require("../.wrangler/rate-test/services/retrieval.js");
 const { reconcileCatalog } = require("../.wrangler/rate-test/worker.js");
-const { nineRouterKey, nineRouterCfAccess } = require("../.wrangler/rate-test/security/embedding-credential.js");
+const { nineRouterKey, nineRouterCfAccess, vercelAiGatewayKey } = require("../.wrangler/rate-test/security/embedding-credential.js");
 const { signToken } = require("../.wrangler/rate-test/security/crypto-totp.js");
 
 async function execSchema(db, sqlPath) {
@@ -103,6 +104,31 @@ test("M3: 9Router adapter validates SSRF URLs, ordering, dimensions, NaN, and sy
     () => new NineRouterEmbeddingProvider({ baseUrl: "https://router.example/v1", model: "large", dimensions: 3072 }),
     /unsupported_dimensions/,
   );
+
+  // Direct Vercel AI Gateway adapter (no CF Access headers, calls https://ai-gateway.vercel.sh/v1/embeddings)
+  const vercelProvider = new VercelAiGatewayEmbeddingProvider({
+    apiKey: "vck_fixture_test",
+    model: "alibaba/qwen3-embedding-8b",
+    dimensions: 4,
+    fetchImpl: async (url, init) => {
+      assert.equal(url, "https://ai-gateway.vercel.sh/v1/embeddings");
+      assert.equal(init.redirect, "manual");
+      const hdrs = new Headers(init.headers);
+      assert.equal(hdrs.get("authorization"), "Bearer vck_fixture_test");
+      assert.equal(hdrs.get("CF-Access-Client-Id"), null);
+      const body = JSON.parse(init.body);
+      assert.equal(body.model, "alibaba/qwen3-embedding-8b");
+      assert.equal(body.dimensions, 4);
+      return new Response(
+        JSON.stringify({ data: [{ index: 0, embedding: [0.25, 0.25, 0.25, 0.25] }] }),
+        { status: 200 },
+      );
+    },
+  });
+  assert.equal(vercelProvider.provider, "vercel_ai_gateway");
+  assert.match(vercelProvider.generation, /^vercel_ai_gateway:alibaba-qwen3-embedding-8b:d4:/);
+  const vercelVecs = await vercelProvider.embed(["hello vercel"], "query");
+  assert.equal(vercelVecs[0].length, 4);
 
   // Workers AI fallback adapter
   const wai = new WorkersAiEmbeddingProvider(
@@ -301,6 +327,21 @@ test("M4 & M5: Hybrid RRF search, generation isolation, wiki_related, scoped rei
   assert.equal(clearCf.status,200);
   assert.equal(await nineRouterCfAccess(binding, profile.base_url),undefined);
   assert.equal(await nineRouterKey(binding, profile.base_url),"fixture-9router-rotated");
+  // Save & clear Vercel AI Gateway API key without losing 9Router key, and save vercel_ai_gateway profile
+  const saveVercel = await post({vercel_api_key:"vck_fixture_secret"},{route:"credential"});
+  assert.equal(saveVercel.status,200);
+  assert.equal(await vercelAiGatewayKey(binding, profile.base_url),"vck_fixture_secret");
+  assert.equal(await nineRouterKey(binding, profile.base_url),"fixture-9router-rotated");
+  const afterVercel = await (await mf.dispatchFetch("https://local.test/api/admin/embedding/profile",{headers:cookie})).json();
+  assert.equal(afterVercel.vercel_credential_configured,true);
+  assert.doesNotMatch(JSON.stringify(afterVercel),/vck_fixture_secret/);
+  const saveVercelProf = await post({provider:"vercel_ai_gateway",model_id:"alibaba/qwen3-embedding-8b",expected_dimensions:1024,enabled:true});
+  assert.equal(saveVercelProf.status,200);
+  const vercelProfJson = await saveVercelProf.json();
+  assert.match(vercelProfJson.generation, /^vercel_ai_gateway:alibaba-qwen3-embedding-8b:d1024:/);
+  const clearVercel = await post({clear_vercel_api_key:true},{route:"credential"});
+  assert.equal(clearVercel.status,200);
+  assert.equal(await vercelAiGatewayKey(binding, profile.base_url),undefined);
   const saveProf = await post({...profile,base_url:profile.base_url+"/embeddings"});
   assert.equal(saveProf.status, 200);
   const savedJson = await saveProf.json();

@@ -12,16 +12,19 @@
  * - Connectivity tests use ONLY harmless synthetic inputs, never real Wiki text.
  */
 
-import { nineRouterCfAccess, nineRouterKey } from "../security/embedding-credential";
+import { nineRouterCfAccess, nineRouterKey, vercelAiGatewayKey } from "../security/embedding-credential";
 import type { Env } from "../types";
 import { CHUNKER_VERSION } from "./markdown";
 
 export const MAX_VECTORIZE_DIMENSIONS = 1536;
+export const VERCEL_AI_GATEWAY_BASE_URL = "https://ai-gateway.vercel.sh/v1";
 const MAX_BATCH_TEXTS = 32;
 const EMBED_TIMEOUT_MS = 15_000;
 
+export type EmbeddingProviderKind = "9router" | "vercel_ai_gateway" | "workers_ai";
+
 export interface EmbeddingProvider {
-  readonly provider: "9router" | "workers_ai";
+  readonly provider: EmbeddingProviderKind;
   readonly model: string;
   readonly dimensions: number;
   readonly metric: "cosine";
@@ -31,7 +34,7 @@ export interface EmbeddingProvider {
 
 export interface EmbeddingProfileRecord {
   profile_id: string;
-  provider: "9router" | "workers_ai";
+  provider: EmbeddingProviderKind;
   base_url: string | null;
   credential_ref: string | null;
   model_id: string;
@@ -105,16 +108,18 @@ function validateVectors(vectors: unknown, expectedCount: number, expectedDims: 
 }
 
 export class NineRouterEmbeddingProvider implements EmbeddingProvider {
-  readonly provider = "9router" as const;
+  readonly provider: "9router" | "vercel_ai_gateway";
   readonly metric = "cosine" as const;
   readonly generation: string;
   private readonly baseUrl: string;
   private readonly apiKey: string | undefined;
   private readonly cfAccessClientId: string | undefined;
   private readonly cfAccessClientSecret: string | undefined;
+  private readonly modelsPath: string;
   private readonly fetchImpl: typeof fetch;
 
   constructor(options: {
+    providerKind?: "9router" | "vercel_ai_gateway";
     baseUrl: string;
     apiKey?: string;
     cfAccessClientId?: string;
@@ -122,6 +127,7 @@ export class NineRouterEmbeddingProvider implements EmbeddingProvider {
     model: string;
     dimensions: number;
     upstreamIdentity?: string | null;
+    modelsPath?: string;
     fetchImpl?: typeof fetch;
   }) {
     const validated = validateApprovedBaseUrl(options.baseUrl);
@@ -129,13 +135,15 @@ export class NineRouterEmbeddingProvider implements EmbeddingProvider {
     if (options.dimensions < 1 || options.dimensions > MAX_VECTORIZE_DIMENSIONS) {
       throw new Error("unsupported_dimensions");
     }
+    this.provider = options.providerKind ?? "9router";
     this.baseUrl = validated;
     this.apiKey = options.apiKey;
     this.cfAccessClientId = options.cfAccessClientId;
     this.cfAccessClientSecret = options.cfAccessClientSecret;
     this.model = options.model;
     this.dimensions = options.dimensions;
-    this.generation = buildGenerationId("9router", options.model, options.dimensions, options.upstreamIdentity);
+    this.modelsPath = options.modelsPath ?? "/models/embedding";
+    this.generation = buildGenerationId(this.provider, options.model, options.dimensions, options.upstreamIdentity);
     this.fetchImpl = options.fetchImpl ?? ((input, init) => fetch(input, init));
   }
 
@@ -159,14 +167,72 @@ export class NineRouterEmbeddingProvider implements EmbeddingProvider {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), EMBED_TIMEOUT_MS);
     try {
-      const res = await this.fetchImpl(`${this.baseUrl}/models/embedding`, {
+      const res = await this.fetchImpl(`${this.baseUrl}${this.modelsPath}`, {
         method: "GET",
         headers: this.headers(),
         redirect: "manual",
         signal: controller.signal,
       });
       if (res.status >= 300 && res.status < 400) throw new Error("provider_redirect_blocked");
-      if (!res.ok) throw new Error(`provider_http_${res.status}`);
+      if (!res.ok) {
+        const ct = (res.headers.get("content-type") || "").toLowerCase();
+        const cfMitigated = (res.headers.get("cf-mitigated") || "").toLowerCase();
+        let source = "upstream";
+        let upstreamCode = "";
+        if (cfMitigated) {
+          source = "cf_waf";
+        } else if (ct.includes("application/json")) {
+          source = "api";
+          try {
+            const errJson = (await res.json()) as {
+              error?: { code?: unknown; type?: unknown } | string;
+              code?: unknown;
+            };
+            const raw =
+              typeof errJson?.error === "object" && errJson.error
+                ? (errJson.error.code ?? errJson.error.type)
+                : (errJson?.code ?? (typeof errJson?.error === "string" ? errJson.error : ""));
+            if (typeof raw === "string") {
+              upstreamCode = raw.replace(/[^a-zA-Z0-9._-]/g, "").slice(0, 48);
+            }
+          } catch {
+            // ignore unparseable JSON error body
+          }
+        } else if (ct.includes("text/html")) {
+          const snippet = (await res.text().catch(() => "")).slice(0, 1500).toLowerCase();
+          if (
+            snippet.includes("cloudflare access") ||
+            snippet.includes("access denied") ||
+            snippet.includes("cf-access") ||
+            snippet.includes("cloudflareaccess.com")
+          ) {
+            source = "cf_access";
+          } else if (
+            snippet.includes("cloudflare") ||
+            snippet.includes("attention required") ||
+            snippet.includes("you have been blocked") ||
+            snippet.includes("ray id")
+          ) {
+            source = "cf_waf";
+          } else {
+            source = "html";
+          }
+        }
+        console.warn(
+          JSON.stringify({
+            event: "ninerouter_http_error",
+            status: res.status,
+            source,
+            content_type: ct.split(";")[0] || "unknown",
+            cf_mitigated: cfMitigated || null,
+            upstream_code: upstreamCode || null,
+            cf_access_sent: Boolean(this.cfAccessClientId && this.cfAccessClientSecret),
+            endpoint: "models",
+          }),
+        );
+        const suffix = res.status === 403 && source !== "upstream" ? `_${source}` : "";
+        throw new Error(`provider_http_${res.status}${suffix}`);
+      }
       const json = (await res.json()) as { data?: Array<{ id?: unknown; dimensions?: unknown; owned_by?: unknown }> };
       if (!Array.isArray(json?.data)) throw new Error("invalid_model_list");
       return json.data
@@ -201,7 +267,65 @@ export class NineRouterEmbeddingProvider implements EmbeddingProvider {
         }),
       });
       if (res.status >= 300 && res.status < 400) throw new Error("provider_redirect_blocked");
-      if (!res.ok) throw new Error(`provider_http_${res.status}`);
+      if (!res.ok) {
+        const ct = (res.headers.get("content-type") || "").toLowerCase();
+        const cfMitigated = (res.headers.get("cf-mitigated") || "").toLowerCase();
+        let source = "upstream";
+        let upstreamCode = "";
+        if (cfMitigated) {
+          source = "cf_waf";
+        } else if (ct.includes("application/json")) {
+          source = "api";
+          try {
+            const errJson = (await res.json()) as {
+              error?: { code?: unknown; type?: unknown } | string;
+              code?: unknown;
+            };
+            const raw =
+              typeof errJson?.error === "object" && errJson.error
+                ? (errJson.error.code ?? errJson.error.type)
+                : (errJson?.code ?? (typeof errJson?.error === "string" ? errJson.error : ""));
+            if (typeof raw === "string") {
+              upstreamCode = raw.replace(/[^a-zA-Z0-9._-]/g, "").slice(0, 48);
+            }
+          } catch {
+            // ignore unparseable JSON error body
+          }
+        } else if (ct.includes("text/html")) {
+          const snippet = (await res.text().catch(() => "")).slice(0, 1500).toLowerCase();
+          if (
+            snippet.includes("cloudflare access") ||
+            snippet.includes("access denied") ||
+            snippet.includes("cf-access") ||
+            snippet.includes("cloudflareaccess.com")
+          ) {
+            source = "cf_access";
+          } else if (
+            snippet.includes("cloudflare") ||
+            snippet.includes("attention required") ||
+            snippet.includes("you have been blocked") ||
+            snippet.includes("ray id")
+          ) {
+            source = "cf_waf";
+          } else {
+            source = "html";
+          }
+        }
+        console.warn(
+          JSON.stringify({
+            event: "ninerouter_http_error",
+            status: res.status,
+            source,
+            content_type: ct.split(";")[0] || "unknown",
+            cf_mitigated: cfMitigated || null,
+            upstream_code: upstreamCode || null,
+            cf_access_sent: Boolean(this.cfAccessClientId && this.cfAccessClientSecret),
+            input_count: texts.length,
+          }),
+        );
+        const suffix = res.status === 403 && source !== "upstream" ? `_${source}` : "";
+        throw new Error(`provider_http_${res.status}${suffix}`);
+      }
       const json = (await res.json()) as {
         data?: Array<{ index?: unknown; embedding?: unknown }>;
         model?: unknown;
@@ -228,6 +352,28 @@ export class NineRouterEmbeddingProvider implements EmbeddingProvider {
     } finally {
       clearTimeout(timer);
     }
+  }
+}
+
+export class VercelAiGatewayEmbeddingProvider extends NineRouterEmbeddingProvider {
+  constructor(options: {
+    apiKey: string;
+    model: string;
+    dimensions: number;
+    upstreamIdentity?: string | null;
+    baseUrl?: string;
+    fetchImpl?: typeof fetch;
+  }) {
+    super({
+      providerKind: "vercel_ai_gateway",
+      baseUrl: options.baseUrl ?? VERCEL_AI_GATEWAY_BASE_URL,
+      apiKey: options.apiKey,
+      model: options.model,
+      dimensions: options.dimensions,
+      upstreamIdentity: options.upstreamIdentity,
+      modelsPath: "/models",
+      fetchImpl: options.fetchImpl,
+    });
   }
 }
 
@@ -284,6 +430,18 @@ export async function resolveActiveEmbeddingProvider(
             apiKey,
             cfAccessClientId: cfAccess?.clientId,
             cfAccessClientSecret: cfAccess?.clientSecret,
+            model: profile.model_id,
+            dimensions: profile.expected_dimensions,
+            upstreamIdentity: profile.upstream_identity,
+            fetchImpl,
+          });
+        }
+        if (profile.provider === "vercel_ai_gateway") {
+          const storeBaseUrl = validateApprovedBaseUrl(env.NINEROUTER_BASE_URL ?? "") ?? VERCEL_AI_GATEWAY_BASE_URL;
+          const apiKey = await vercelAiGatewayKey(env, storeBaseUrl);
+          if (!apiKey) return null;
+          return new VercelAiGatewayEmbeddingProvider({
+            apiKey,
             model: profile.model_id,
             dimensions: profile.expected_dimensions,
             upstreamIdentity: profile.upstream_identity,

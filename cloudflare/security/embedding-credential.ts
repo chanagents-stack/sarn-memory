@@ -8,6 +8,7 @@ export interface NineRouterCfAccessToken {
 interface SealedBundle {
   apiKey?: string;
   cfAccess?: NineRouterCfAccessToken;
+  vercelApiKey?: string;
 }
 
 function encode(bytes: Uint8Array): string {
@@ -56,10 +57,14 @@ async function readNineRouterBundle(env: Env, baseUrl: string): Promise<SealedBu
   const parsed = JSON.parse(text) as {
     apiKey?: unknown;
     cfAccess?: { clientId?: unknown; clientSecret?: unknown } | null;
+    vercelApiKey?: unknown;
   };
   const bundle: SealedBundle = {};
   if (typeof parsed.apiKey === "string" && parsed.apiKey.length > 0) {
     bundle.apiKey = parsed.apiKey;
+  }
+  if (typeof parsed.vercelApiKey === "string" && parsed.vercelApiKey.length > 0) {
+    bundle.vercelApiKey = parsed.vercelApiKey;
   }
   if (
     parsed.cfAccess &&
@@ -80,7 +85,7 @@ async function writeNineRouterBundle(env: Env, baseUrl: string, bundle: SealedBu
   if (!env.SEARCH_DB || !env.NINEROUTER_CREDENTIAL_MASTER) {
     throw new Error("credential_store_unavailable");
   }
-  if (!bundle.apiKey && !bundle.cfAccess) {
+  if (!bundle.apiKey && !bundle.cfAccess && !bundle.vercelApiKey) {
     await env.SEARCH_DB.prepare("DELETE FROM embedding_credentials WHERE provider='9router'").run();
     return;
   }
@@ -134,7 +139,33 @@ export async function clearNineRouterCfAccess(env: Env, baseUrl?: string) {
   if (!existing) return;
   const next: SealedBundle = {};
   if (existing.apiKey) next.apiKey = existing.apiKey;
+  if (existing.vercelApiKey) next.vercelApiKey = existing.vercelApiKey;
   await writeNineRouterBundle(env, baseUrl, next);
+}
+
+export async function saveVercelAiGatewayKey(env: Env, baseUrl: string, value: string) {
+  const existing = (await readNineRouterBundle(env, baseUrl).catch(() => null)) ?? {};
+  await writeNineRouterBundle(env, baseUrl, {
+    ...existing,
+    vercelApiKey: value,
+  });
+}
+
+export async function clearVercelAiGatewayKey(env: Env, baseUrl?: string) {
+  if (!env.SEARCH_DB) throw new Error("credential_store_unavailable");
+  if (!baseUrl || !env.NINEROUTER_CREDENTIAL_MASTER) return;
+  const existing = await readNineRouterBundle(env, baseUrl).catch(() => null);
+  if (!existing) return;
+  const next: SealedBundle = {};
+  if (existing.apiKey) next.apiKey = existing.apiKey;
+  if (existing.cfAccess) next.cfAccess = existing.cfAccess;
+  await writeNineRouterBundle(env, baseUrl, next);
+}
+
+export async function vercelAiGatewayKey(env: Env, baseUrl: string): Promise<string | undefined> {
+  if (!env.NINEROUTER_CREDENTIAL_MASTER) return env.VERCEL_AI_GATEWAY_API_KEY;
+  const bundle = await readNineRouterBundle(env, baseUrl);
+  return bundle?.vercelApiKey ?? env.VERCEL_AI_GATEWAY_API_KEY;
 }
 
 export async function nineRouterCfAccess(

@@ -1128,7 +1128,7 @@ async function dispatchApi(request: Request, env: Env, url: URL, ctx: RateContex
     if (url.pathname === "/api/graph/page") {
       const slug = url.searchParams.get("page");
       if (!slug || slug.length > 200) return json({ error: "invalid_page" }, 400);
-      const file = await graphFile(bucket, prefix, admin, slug);
+      const file = await graphFile(bucket, prefix, admin, slug, env);
       if (!file) return json({ error: "not_found" }, 404);
       const maxBytes = 5 * 1024 * 1024;
       if (file.size > maxBytes) return json({ error: "too_large" }, 413);
@@ -1139,7 +1139,7 @@ async function dispatchApi(request: Request, env: Env, url: URL, ctx: RateContex
         "cache-control": "private, no-store", "cross-origin-resource-policy": "same-origin",
       });
     }
-    return apiJson(request, env, await wikiGraph(bucket, prefix, admin));
+    return apiJson(request, env, await wikiGraph(bucket, prefix, admin, env));
   }
 
   // --- Shared Wiki Memory ---

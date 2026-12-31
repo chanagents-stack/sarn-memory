@@ -14,8 +14,10 @@ type Profile = typeof emptyProfile;
 type Settings = {
   profile: Profile | null;
   approved_base_url: string | null;
+  vercel_base_url?: string;
   credential_configured: boolean;
   cf_access_configured?: boolean;
+  vercel_credential_configured?: boolean;
   credential_store_ready: boolean;
   credential_error: boolean;
   workers_ai_bound: boolean;
@@ -81,7 +83,10 @@ const messages: Record<string, string> = {
   provider_unreachable: "Worker เชื่อมต่อไปยัง 9Router ไม่สำเร็จ กรุณาตรวจชื่อโดเมน, SSL/TLS, หรือ Cloudflare Tunnel",
   provider_http_400: "9Router ปฏิเสธคำขอ (HTTP 400) กรุณาตรวจชื่อ Model ID หรือพารามิเตอร์ dimensions ว่าโมเดลนี้รองรับหรือไม่",
   provider_http_401: "9Router ปฏิเสธ API Key (HTTP 401) กรุณาตรวจและบันทึก 9Router API Key ใหม่",
-  provider_http_403: "ถูกปฏิเสธสิทธิ์ (HTTP 403) กรุณาตรวจ CF-Access-Client-Id / CF-Access-Client-Secret หรือสิทธิ์เรียกโมเดลบน 9Router",
+  provider_http_403: "ถูกปฏิเสธสิทธิ์ (HTTP 403) กรุณาตรวจ API Key, CF-Access Token หรือ WAF/Bot Fight Mode",
+  provider_http_403_cf_waf: "ถูกบล็อกโดย Cloudflare WAF / Bot Fight Mode (HTTP 403) บนโดเมนต้นทาง — แนะนำปิด Bot Fight Mode หรือใช้ Vercel AI Gateway เชื่อมต่อตรงแทน",
+  provider_http_403_cf_access: "ถูกปฏิเสธโดย Cloudflare Access Policy (HTTP 403) กรุณาตรวจ Service Token และเงื่อนไขประเทศ/Path บน Cloudflare Access",
+  provider_http_403_api: "ถูกปฏิเสธสิทธิ์จาก API ต้นทาง (HTTP 403) กรุณาตรวจ API Key หรือสิทธิ์ใช้งานโมเดลนี้",
   provider_http_404: "ไม่พบเส้นทางหรือโมเดลบน 9Router (HTTP 404) กรุณาตรวจ Base URL (/v1) และชื่อ Model ID",
   provider_http_429: "ถูกจำกัดโควตา/อัตราเรียกใช้งานจาก 9Router หรือต้นทาง (HTTP 429) กรุณารอสักครู่แล้วลองใหม่",
   provider_http_500: "เซิร์ฟเวอร์ 9Router หรือโมเดลต้นทางเกิดข้อผิดพลาดภายใน (HTTP 500)",
@@ -92,8 +97,8 @@ const messages: Record<string, string> = {
 
 function formatError(code: string, fallback: string): string {
   if (messages[code]) return messages[code];
-  if (/^provider_http_\d{3}$/.test(code)) {
-    return `ผู้ให้บริการตอบกลับด้วยข้อผิดพลาด (${code.replace("provider_http_", "HTTP ")}) กรุณาตรวจการตั้งค่าบน 9Router`;
+  if (/^provider_http_\d{3}(?:_[a-z_]+)?$/.test(code)) {
+    return `ผู้ให้บริการตอบกลับด้วยข้อผิดพลาด (${code.replace("provider_http_", "HTTP ")}) กรุณาตรวจการตั้งค่าและสิทธิ์ API`;
   }
   return code ? `${fallback} (รหัส: ${code})` : fallback;
 }
@@ -182,7 +187,18 @@ export default function EmbeddingPanel({ embedded = false }: { embedded?: boolea
   }, [actor]);
 
   function change<K extends keyof Profile>(field: K, value: Profile[K]) {
-    setDraft(previous => ({ ...previous, [field]: value }));
+    setDraft(previous => {
+      const next = { ...previous, [field]: value };
+      if (field === "provider" && value === "vercel_ai_gateway") {
+        next.base_url = settings?.vercel_base_url || "https://ai-gateway.vercel.sh/v1";
+        if (next.model_id.startsWith("vercel/")) {
+          next.model_id = next.model_id.slice("vercel/".length);
+        }
+      } else if (field === "provider" && value === "9router" && settings?.approved_base_url) {
+        next.base_url = settings.approved_base_url;
+      }
+      return next;
+    });
     setDirty(true);
     setTestState({ kind: "idle" });
     setNotice("");
@@ -203,12 +219,24 @@ export default function EmbeddingPanel({ embedded = false }: { embedded?: boolea
     if (action === "test") {
       setLogs([]);
       setTestState({ kind: "running", elapsedMs: 0 });
-      pushLog("client", "info", `เริ่มทดสอบโปรไฟล์ ${draft.provider === "9router" ? "9Router" : "Workers AI"} (${draft.model_id || "-"}, ${draft.expected_dimensions} มิติ)`, startedAt);
+      const providerLabel =
+        draft.provider === "9router"
+          ? "9Router"
+          : draft.provider === "vercel_ai_gateway"
+            ? "Vercel AI Gateway"
+            : "Workers AI";
+      pushLog("client", "info", `เริ่มทดสอบโปรไฟล์ ${providerLabel} (${draft.model_id || "-"}, ${draft.expected_dimensions} มิติ)`, startedAt);
       if (draft.provider === "9router") {
         pushLog(
           "client",
           settings.credential_configured && settings.cf_access_configured ? "ok" : "warn",
           `ตรวจสถานะเบื้องต้น: API Key (${settings.credential_configured ? "ตั้งค่าแล้ว" : "ยังไม่ตั้งค่า"}) · CF Access (${settings.cf_access_configured ? "ตั้งค่าแล้ว" : "ยังไม่ตั้งค่า"})`,
+        );
+      } else if (draft.provider === "vercel_ai_gateway") {
+        pushLog(
+          "client",
+          settings.vercel_credential_configured ? "ok" : "warn",
+          `ตรวจสถานะเบื้องต้น: Vercel AI Gateway API Key (${settings.vercel_credential_configured ? "ตั้งค่าแล้ว" : "ยังไม่ตั้งค่า"})`,
         );
       }
       pushLog("client", "info", "ส่งคำขอ POST /api/admin/embedding/test ไปยัง Cloudflare Worker…");
@@ -226,7 +254,12 @@ export default function EmbeddingPanel({ embedded = false }: { embedded?: boolea
     try {
       const data = {
         provider: draft.provider,
-        base_url: draft.provider === "9router" ? draft.base_url : null,
+        base_url:
+          draft.provider === "9router"
+            ? draft.base_url
+            : draft.provider === "vercel_ai_gateway"
+              ? (settings.vercel_base_url || "https://ai-gateway.vercel.sh/v1")
+              : null,
         model_id: draft.model_id,
         expected_dimensions: draft.expected_dimensions,
         upstream_identity: draft.upstream_identity,
@@ -376,6 +409,67 @@ export default function EmbeddingPanel({ embedded = false }: { embedded?: boolea
     }
   }
 
+  async function saveVercelKey(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!settings || busy) return;
+    if (Date.now() >= settings.writeUntil) {
+      setNeedsMfa(true);
+      return;
+    }
+    const form = event.currentTarget;
+    const fields = new FormData(form);
+    const payload = JSON.stringify({
+      vercel_api_key: String(fields.get("vercel_api_key") ?? "").trim(),
+    });
+    form.reset();
+    setBusy(true);
+    setError("");
+    setNotice("");
+    setTestState({ kind: "idle" });
+    try {
+      await readResponse(await fetch(endpoint + "/credential", {
+        method: "POST", cache: "no-store",
+        headers: { "Content-Type": "application/json", "X-Sarn-CSRF": settings.csrf },
+        body: payload,
+      }));
+      setNotice("บันทึก Vercel AI Gateway API Key แบบเข้ารหัสแล้ว");
+      setSettings(await fetchSettings());
+    } catch (err) {
+      const key = err instanceof Error ? err.message : "";
+      if (key === "step_up_required") setNeedsMfa(true);
+      setError(formatError(key, "บันทึก Vercel AI Gateway API Key ไม่สำเร็จ กรุณาลองใหม่"));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function clearVercelKey() {
+    if (!settings || busy) return;
+    if (Date.now() >= settings.writeUntil) {
+      setNeedsMfa(true);
+      return;
+    }
+    setBusy(true);
+    setError("");
+    setNotice("");
+    setTestState({ kind: "idle" });
+    try {
+      await readResponse(await fetch(endpoint + "/credential", {
+        method: "POST", cache: "no-store",
+        headers: { "Content-Type": "application/json", "X-Sarn-CSRF": settings.csrf },
+        body: JSON.stringify({ clear_vercel_api_key: true }),
+      }));
+      setNotice("ล้าง Vercel AI Gateway API Key แล้ว");
+      setSettings(await fetchSettings());
+    } catch (err) {
+      const key = err instanceof Error ? err.message : "";
+      if (key === "step_up_required") setNeedsMfa(true);
+      setError(formatError(key, "ล้าง Vercel AI Gateway API Key ไม่สำเร็จ"));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function confirmMfa(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (busy) return;
@@ -400,6 +494,8 @@ export default function EmbeddingPanel({ embedded = false }: { embedded?: boolea
   }
 
   const router = draft.provider === "9router";
+  const vercel = draft.provider === "vercel_ai_gateway";
+  const providerDisplay = router ? "9Router" : vercel ? "Vercel AI Gateway" : "Workers AI";
   return (
     <div className={embedded ? styles.embedded : styles.page}>
       {!embedded && (
@@ -416,22 +512,28 @@ export default function EmbeddingPanel({ embedded = false }: { embedded?: boolea
         <dl className={styles.status}>
           <div><dt>9Router API key</dt><dd>{settings.credential_configured ? "ตั้งค่าแล้ว" : settings.credential_error ? "อ่านคีย์ไม่ได้" : "ยังไม่ได้ตั้งค่า"}</dd></div>
           <div><dt>Cloudflare Access</dt><dd>{settings.cf_access_configured ? "ตั้งค่าแล้ว" : "ยังไม่ได้ตั้งค่า"}</dd></div>
-          <div><dt>Workers AI</dt><dd>{settings.workers_ai_bound ? "เชื่อมแล้ว" : "ยังไม่เชื่อม"}</dd></div>
+          <div><dt>Vercel AI Gateway</dt><dd>{settings.vercel_credential_configured ? "ตั้งค่าแล้ว" : "ยังไม่ได้ตั้งค่า"}</dd></div>
           <div><dt>Vectorize</dt><dd>{settings.vectorize_bound ? "เชื่อมแล้ว" : "ยังไม่เชื่อม"}</dd></div>
         </dl>
         <form className={styles.card} onSubmit={event => { event.preventDefault(); void run("profile"); }}>
           <h2>โปรไฟล์โมเดล</h2>
           <fieldset disabled={busy}>
             <label>ผู้ให้บริการ<select value={draft.provider} onChange={event => change("provider", event.target.value)}>
-              <option value="9router">9Router</option><option value="workers_ai">Cloudflare Workers AI</option>
+              <option value="vercel_ai_gateway">Vercel AI Gateway (เชื่อมต่อตรง · แนะนำ)</option>
+              <option value="9router">9Router</option>
+              <option value="workers_ai">Cloudflare Workers AI</option>
             </select></label>
             {router && <label>9Router Embeddings URL
               <input required type="url" value={draft.base_url} onChange={event => change("base_url", event.target.value)}
                 aria-describedby="embedding-url-help" />
               <small id="embedding-url-help">ใช้ URL ของ 9Router ที่ได้รับอนุญาต ลงท้ายด้วย /v1 หรือ /v1/embeddings</small>
             </label>}
+            {vercel && <label>Vercel AI Gateway Endpoint
+              <input readOnly type="url" value={settings.vercel_base_url || "https://ai-gateway.vercel.sh/v1"} />
+              <small>เชื่อมต่อตรงไปยัง Vercel AI Gateway (ไม่ผ่าน Cloudflare Tunnel / Access)</small>
+            </label>}
             <div className={styles.fields}>
-              <label>Model ID<input required maxLength={120} placeholder={router ? "bge-m3" : "@cf/baai/bge-m3"} value={draft.model_id} onChange={event => change("model_id", event.target.value)} /></label>
+              <label>Model ID<input required maxLength={120} placeholder={vercel ? "alibaba/qwen3-embedding-8b" : router ? "vercel/alibaba/qwen3-embedding-8b" : "@cf/baai/bge-m3"} value={draft.model_id} onChange={event => change("model_id", event.target.value)} /></label>
               <label>จำนวนมิติ<input required type="number" min={1} max={1536} value={Number.isNaN(draft.expected_dimensions) ? "" : draft.expected_dimensions} onChange={event => change("expected_dimensions", event.target.valueAsNumber)} /></label>
             </div>
             <label>ชื่ออ้างอิงผู้ให้บริการต้นทาง (ไม่บังคับ)<input maxLength={120} value={draft.upstream_identity} onChange={event => change("upstream_identity", event.target.value)} /></label>
@@ -443,10 +545,12 @@ export default function EmbeddingPanel({ embedded = false }: { embedded?: boolea
         </form>
         <section className={styles.card} aria-live="polite">
           <h2>ทดสอบการเชื่อมต่อเบื้องต้น (Embedding Test)</h2>
-          <p>ส่งคำขอทดสอบด้วยข้อความจำลอง (ไม่ใช้ข้อมูล Wiki จริง) เพื่อตรวจการเชื่อมต่อ, สิทธิ์ API Key / CF Access และจำนวนมิติของเวกเตอร์</p>
+          <p>ส่งคำขอทดสอบด้วยข้อความจำลอง (ไม่ใช้ข้อมูล Wiki จริง) เพื่อตรวจการเชื่อมต่อ, สิทธิ์ API Key และจำนวนมิติของเวกเตอร์</p>
           <pre className={styles.preview}>{router
             ? `POST ${(draft.base_url || settings.approved_base_url || "https://.../v1").replace(/\/+$/, "")}/embeddings\nAuthorization: Bearer ${settings.credential_configured ? "•••• (ตั้งค่าแล้ว)" : "(ยังไม่ได้ตั้งค่า)"}\nCF-Access-Client-Id / Secret: ${settings.cf_access_configured ? "ตั้งค่าแล้ว" : "ยังไม่ได้ตั้งค่า"}\nBody: ${JSON.stringify({ model: draft.model_id || "<model_id>", input: ["SARN synthetic connection test", "SARN synthetic connection test"], dimensions: Number.isFinite(draft.expected_dimensions) ? draft.expected_dimensions : 1024, encoding_format: "float" })}`
-            : `Workers AI: env.AI.run(${JSON.stringify(draft.model_id || "@cf/baai/bge-m3")}, { text: ["SARN synthetic connection test", "SARN synthetic connection test"] })\nExpected dimensions: ${Number.isFinite(draft.expected_dimensions) ? draft.expected_dimensions : 1024}`}</pre>
+            : vercel
+              ? `POST ${(settings.vercel_base_url || "https://ai-gateway.vercel.sh/v1")}/embeddings\nAuthorization: Bearer ${settings.vercel_credential_configured ? "•••• (ตั้งค่าแล้ว)" : "(ยังไม่ได้ตั้งค่า)"}\nBody: ${JSON.stringify({ model: draft.model_id || "alibaba/qwen3-embedding-8b", input: ["SARN synthetic connection test", "SARN synthetic connection test"], dimensions: Number.isFinite(draft.expected_dimensions) ? draft.expected_dimensions : 1024, encoding_format: "float" })}`
+              : `Workers AI: env.AI.run(${JSON.stringify(draft.model_id || "@cf/baai/bge-m3")}, { text: ["SARN synthetic connection test", "SARN synthetic connection test"] })\nExpected dimensions: ${Number.isFinite(draft.expected_dimensions) ? draft.expected_dimensions : 1024}`}</pre>
           <div className={styles.actions}>
             <button
               type="button"
@@ -468,7 +572,7 @@ export default function EmbeddingPanel({ embedded = false }: { embedded?: boolea
           {testState.kind === "running" && (
             <div className={`${styles.resultBox} ${styles.resultWait}`} role="status">
               <span className={styles.spinner} aria-hidden="true" />
-              <span>กำลังส่งคำขอทดสอบไปยัง {router ? "9Router" : "Workers AI"} และรอผลลัพธ์… ({(testState.elapsedMs / 1000).toFixed(1)} วินาที)</span>
+              <span>กำลังส่งคำขอทดสอบไปยัง {providerDisplay} และรอผลลัพธ์… ({(testState.elapsedMs / 1000).toFixed(1)} วินาที)</span>
             </div>
           )}
           {testState.kind === "success" && (
@@ -526,6 +630,18 @@ export default function EmbeddingPanel({ embedded = false }: { embedded?: boolea
             </div>
           )}
         </section>
+        {vercel && <form className={styles.card} onSubmit={saveVercelKey} autoComplete="off">
+          <h2>{settings.vercel_credential_configured ? "เปลี่ยน Vercel AI Gateway API Key" : "ตั้ง Vercel AI Gateway API Key"}</h2>
+          <p>สร้างคีย์จาก Vercel Dashboard → AI Gateway → API Keys ระบบเข้ารหัสด้วย AES-GCM ก่อนบันทึก และไม่แสดงค่าซ้ำ</p>
+          {!settings.credential_store_ready && <p role="status">ระบบจัดเก็บคีย์ยังไม่พร้อม</p>}
+          <fieldset disabled={busy || !settings.credential_store_ready}>
+            <label>AI_GATEWAY_API_KEY<input type="password" name="vercel_api_key" required maxLength={4096} autoComplete="new-password" placeholder="vck_..." /></label>
+            <div className={styles.actions}>
+              <button type="submit">บันทึก Vercel API Key</button>
+              {settings.vercel_credential_configured && <button type="button" onClick={() => void clearVercelKey()}>ล้าง Vercel API Key</button>}
+            </div>
+          </fieldset>
+        </form>}
         {router && <form className={styles.card} onSubmit={saveCredential} autoComplete="off">
           <h2>{settings.credential_configured ? "เปลี่ยน API key ของ 9Router" : "ตั้ง API key ของ 9Router"}</h2>
           <p>ระบบเข้ารหัสคีย์ก่อนบันทึก โดยใช้คีย์หลักที่เก็บใน Cloudflare Worker Secrets</p>

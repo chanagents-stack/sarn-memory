@@ -10,15 +10,20 @@ import { BodyTooLarge, readBoundedJson } from "../middleware/body";
 import { hmacSign, timingSafeEqual } from "../security/crypto-totp";
 import {
   clearNineRouterCfAccess,
+  clearVercelAiGatewayKey,
   nineRouterCfAccess,
   nineRouterKey,
   saveNineRouterCfAccess,
   saveNineRouterKey,
+  saveVercelAiGatewayKey,
+  vercelAiGatewayKey,
 } from "../security/embedding-credential";
 import { isHumanAdmin } from "../policy/rbac";
 import {
   MAX_VECTORIZE_DIMENSIONS,
   NineRouterEmbeddingProvider,
+  VERCEL_AI_GATEWAY_BASE_URL,
+  VercelAiGatewayEmbeddingProvider,
   WorkersAiEmbeddingProvider,
   buildGenerationId,
   runSyntheticEmbeddingTest,
@@ -60,6 +65,7 @@ export async function handleEmbeddingAdmin(
   if (!searchDb) return reply({ error: "search_db_not_bound" }, 503);
 
   const approvedBaseUrl = validateApprovedBaseUrl(env.NINEROUTER_BASE_URL ?? "");
+  const credentialStoreBaseUrl = approvedBaseUrl ?? VERCEL_AI_GATEWAY_BASE_URL;
   const csrf = await hmacSign(`embedding:${session.sub}:${session.totp_at}`, env.SESSION_SECRET);
 
   if (pathname === "/api/admin/embedding/profile" && req.method === "GET") {
@@ -68,15 +74,17 @@ export async function handleEmbeddingAdmin(
     ).first<EmbeddingProfileRecord>();
     let credentialConfigured = false;
     let cfAccessConfigured = false;
+    let vercelCredentialConfigured = false;
     let credentialError = false;
     try {
       credentialConfigured = Boolean(approvedBaseUrl && await nineRouterKey(env, approvedBaseUrl));
       cfAccessConfigured = Boolean(approvedBaseUrl && await nineRouterCfAccess(env, approvedBaseUrl));
+      vercelCredentialConfigured = Boolean(await vercelAiGatewayKey(env, credentialStoreBaseUrl));
     } catch {
       credentialError = true;
     }
     return reply({
-      credential_store_ready: Boolean(env.NINEROUTER_CREDENTIAL_MASTER && approvedBaseUrl?.startsWith("https:")),
+      credential_store_ready: Boolean(env.NINEROUTER_CREDENTIAL_MASTER && credentialStoreBaseUrl.startsWith("https:")),
       credential_error: credentialError,
       profile: profile
         ? {
@@ -85,6 +93,7 @@ export async function handleEmbeddingAdmin(
             auto_index: Boolean(profile.auto_index),
             credential_configured: credentialConfigured,
             cf_access_configured: cfAccessConfigured,
+            vercel_credential_configured: vercelCredentialConfigured,
             generation: buildGenerationId(
               profile.provider,
               profile.model_id,
@@ -95,7 +104,9 @@ export async function handleEmbeddingAdmin(
         : null,
       credential_configured: credentialConfigured,
       cf_access_configured: cfAccessConfigured,
+      vercel_credential_configured: vercelCredentialConfigured,
       approved_base_url: approvedBaseUrl,
+      vercel_base_url: VERCEL_AI_GATEWAY_BASE_URL,
       workers_ai_bound: Boolean(env.AI),
       vectorize_bound: Boolean(env.WIKI_VECTORIZE),
       csrf,
@@ -125,7 +136,7 @@ export async function handleEmbeddingAdmin(
   }
 
   if (pathname === "/api/admin/embedding/credential") {
-    if (!approvedBaseUrl?.startsWith("https:") || !env.NINEROUTER_CREDENTIAL_MASTER) {
+    if (!credentialStoreBaseUrl.startsWith("https:") || !env.NINEROUTER_CREDENTIAL_MASTER) {
       return reply({ error: "credential_store_unavailable" }, 503);
     }
     const allowedFields = new Set([
@@ -133,6 +144,8 @@ export async function handleEmbeddingAdmin(
       "cf_access_client_id",
       "cf_access_client_secret",
       "clear_cf_access",
+      "vercel_api_key",
+      "clear_vercel_api_key",
     ]);
     const keys = Object.keys(body);
     if (keys.length === 0 || keys.some((k) => !allowedFields.has(k))) {
@@ -142,8 +155,13 @@ export async function handleEmbeddingAdmin(
     const hasCfId = body.cf_access_client_id !== undefined;
     const hasCfSecret = body.cf_access_client_secret !== undefined;
     const clearCf = body.clear_cf_access === true;
+    const hasVercelKey = body.vercel_api_key !== undefined;
+    const clearVercel = body.clear_vercel_api_key === true;
 
-    if (hasApiKey && (typeof body.api_key !== "string" || !/^[!-~]{1,4096}$/.test(body.api_key))) {
+    if (hasApiKey && (!approvedBaseUrl?.startsWith("https:") || typeof body.api_key !== "string" || !/^[!-~]{1,4096}$/.test(body.api_key))) {
+      return reply({ error: "invalid_credential_input" }, 400);
+    }
+    if (hasVercelKey && (typeof body.vercel_api_key !== "string" || !/^[!-~]{1,4096}$/.test(body.vercel_api_key))) {
       return reply({ error: "invalid_credential_input" }, 400);
     }
     if (hasCfId !== hasCfSecret) {
@@ -151,27 +169,33 @@ export async function handleEmbeddingAdmin(
     }
     if (
       hasCfId &&
-      (typeof body.cf_access_client_id !== "string" ||
+      (!approvedBaseUrl?.startsWith("https:") ||
+        typeof body.cf_access_client_id !== "string" ||
         typeof body.cf_access_client_secret !== "string" ||
         !/^[!-~]{1,512}$/.test(body.cf_access_client_id) ||
         !/^[!-~]{1,4096}$/.test(body.cf_access_client_secret))
     ) {
       return reply({ error: "invalid_cf_access_input" }, 400);
     }
-    if (!hasApiKey && !hasCfId && !clearCf) {
+    if (!hasApiKey && !hasCfId && !clearCf && !hasVercelKey && !clearVercel) {
       return reply({ error: "invalid_credential_input" }, 400);
     }
     try {
-      if (hasApiKey) {
+      if (hasApiKey && approvedBaseUrl) {
         await saveNineRouterKey(env, approvedBaseUrl, String(body.api_key));
       }
       if (clearCf) {
-        await clearNineRouterCfAccess(env, approvedBaseUrl);
-      } else if (hasCfId) {
+        await clearNineRouterCfAccess(env, approvedBaseUrl ?? undefined);
+      } else if (hasCfId && approvedBaseUrl) {
         await saveNineRouterCfAccess(env, approvedBaseUrl, {
           clientId: String(body.cf_access_client_id),
           clientSecret: String(body.cf_access_client_secret),
         });
+      }
+      if (clearVercel) {
+        await clearVercelAiGatewayKey(env, credentialStoreBaseUrl);
+      } else if (hasVercelKey) {
+        await saveVercelAiGatewayKey(env, credentialStoreBaseUrl, String(body.vercel_api_key));
       }
       return reply({ ok: true });
     } catch {
@@ -184,7 +208,14 @@ export async function handleEmbeddingAdmin(
       "provider", "base_url", "model_id", "upstream_identity", "expected_dimensions",
       "enabled", "auto_index", "daily_token_budget",
     ].includes(field))) return reply({ error: "invalid_profile_fields" }, 400);
-    const provider = body.provider === "workers_ai" ? "workers_ai" : body.provider === "9router" ? "9router" : null;
+    const provider =
+      body.provider === "workers_ai"
+        ? "workers_ai"
+        : body.provider === "vercel_ai_gateway"
+          ? "vercel_ai_gateway"
+          : body.provider === "9router"
+            ? "9router"
+            : null;
     if (!provider) return reply({ error: "invalid_provider" }, 400);
 
     let baseUrl: string | null = null;
@@ -198,6 +229,11 @@ export async function handleEmbeddingAdmin(
         return reply({ error: "base_url_not_approved" }, 400);
       }
       if (body.enabled === true && !await nineRouterKey(env, baseUrl!)) {
+        return reply({ error: "credential_missing" }, 400);
+      }
+    } else if (provider === "vercel_ai_gateway") {
+      baseUrl = VERCEL_AI_GATEWAY_BASE_URL;
+      if (body.enabled === true && !await vercelAiGatewayKey(env, credentialStoreBaseUrl)) {
         return reply({ error: "credential_missing" }, 400);
       }
     }
@@ -249,7 +285,11 @@ export async function handleEmbeddingAdmin(
       .bind(
         provider,
         baseUrl,
-        provider === "9router" ? "NINEROUTER_EMBEDDING_KEY" : null,
+        provider === "9router"
+          ? "NINEROUTER_EMBEDDING_KEY"
+          : provider === "vercel_ai_gateway"
+            ? "VERCEL_AI_GATEWAY_API_KEY"
+            : null,
         modelId,
         upstream,
         expectedDims,
@@ -334,6 +374,32 @@ export async function handleEmbeddingAdmin(
         );
         return reply({ ...result, discovered_models: models, steps });
       }
+      if (profile.provider === "vercel_ai_gateway") {
+        const apiKey = await vercelAiGatewayKey(env, credentialStoreBaseUrl);
+        if (!apiKey) {
+          logStep("load_credentials", "error", "ไม่พบ Vercel AI Gateway API Key ในระบบจัดเก็บคีย์เข้ารหัส");
+          return reply({ ok: false, error: "credential_missing", steps }, 400);
+        }
+        logStep("load_credentials", "ok", "Vercel AI Gateway API Key: พร้อมใช้งาน (เชื่อมต่อตรง ไม่ผ่าน Cloudflare Access)");
+        const adapter = new VercelAiGatewayEmbeddingProvider({
+          apiKey,
+          model: profile.model_id,
+          dimensions: profile.expected_dimensions,
+          upstreamIdentity: profile.upstream_identity,
+        });
+        logStep(
+          "embed_request",
+          "ok",
+          `ส่งคำขอ POST ${VERCEL_AI_GATEWAY_BASE_URL}/embeddings (2 ข้อความจำลอง, dimensions=${profile.expected_dimensions})`,
+        );
+        const result = await runSyntheticEmbeddingTest(adapter);
+        logStep(
+          "embed_response",
+          "ok",
+          `ได้รับเวกเตอร์ครบ ${result.dimensions} มิติ (${result.latency_ms} ms · Cosine ${result.consistency_cosine})`,
+        );
+        return reply({ ...result, steps });
+      }
       if (!env.AI) {
         logStep("check_binding", "error", "ยังไม่ได้ผูก Cloudflare Workers AI (env.AI)");
         return reply({ ok: false, error: "workers_ai_not_bound", steps }, 503);
@@ -357,7 +423,7 @@ export async function handleEmbeddingAdmin(
         const code = err instanceof Error ? err.message : "";
         if (/redirect/i.test(code)) {
           errCode = "provider_redirect_blocked";
-        } else if (/^(?:provider_http_[1-5][0-9]{2}|invalid_embedding_response|invalid_embedding_index|invalid_model_list|embedding_dimension_mismatch|embedding_cardinality_mismatch|embedding_non_finite_value|embedding_dimensions_unsupported)$/.test(code)) {
+        } else if (/^(?:provider_http_[1-5][0-9]{2}(?:_[a-z_]+)?|invalid_embedding_response|invalid_embedding_index|invalid_model_list|embedding_dimension_mismatch|embedding_cardinality_mismatch|embedding_non_finite_value|embedding_dimensions_unsupported)$/.test(code)) {
           errCode = code;
         } else if (err instanceof TypeError) {
           errCode = "provider_unreachable";

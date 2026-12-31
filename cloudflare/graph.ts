@@ -1,28 +1,39 @@
-import type { R2Bucket } from "./types";
+import type { Env, R2Bucket } from "./types";
 import { sanitizeStorageKey } from "./middleware/path-guard";
+import { isPathRetired, isPathTrashed } from "./policy/access";
 
 // Keep R2 requests, memory and response size bounded per graph load.
-async function graphFiles(bucket: R2Bucket, prefix: string, admin: boolean) {
+async function graphFiles(bucket: R2Bucket, prefix: string, admin: boolean, env?: Env) {
   const listing = await bucket.list({ prefix, limit: 256 });
-  const eligible = listing.objects.filter(({ key }) => {
+  const candidates = listing.objects.filter(({ key }) => {
     const path = key.slice(prefix.length);
     return key.startsWith(prefix) && !/^(?:agents|inbox|raw)\//i.test(path) &&
       !path.split("/").some(part => /^[._]/.test(part)) &&
       (/^(AGENTS|log)\.md$/i.test(path) ? admin : sanitizeStorageKey(prefix, path) === key);
   });
+  const eligible: typeof candidates = [];
+  for (const obj of candidates) {
+    const rel = obj.key.slice(prefix.length);
+    if (env?.SEARCH_DB) {
+      if ((await isPathRetired(env, rel, obj.etag)) || (await isPathTrashed(env, rel, obj.etag))) {
+        continue;
+      }
+    }
+    eligible.push(obj);
+  }
   const files = eligible.slice(0, 36);
   return { files, truncated: Boolean(listing.truncated || eligible.length > files.length) };
 }
 
 // Resolve a selection against the same filtered listing as the graph. Never
 // use a client-provided path as an R2 key.
-export async function graphFile(bucket: R2Bucket, prefix: string, admin: boolean, slug: string) {
-  const { files } = await graphFiles(bucket, prefix, admin);
+export async function graphFile(bucket: R2Bucket, prefix: string, admin: boolean, slug: string, env?: Env) {
+  const { files } = await graphFiles(bucket, prefix, admin, env);
   return files.find(({key}) => key.slice(prefix.length, -3) === slug);
 }
 
-export async function wikiGraph(bucket: R2Bucket, prefix: string, admin: boolean) {
-  const { files, truncated } = await graphFiles(bucket, prefix, admin);
+export async function wikiGraph(bucket: R2Bucket, prefix: string, admin: boolean, env?: Env) {
+  const { files, truncated } = await graphFiles(bucket, prefix, admin, env);
   const pages = files.map(({ key }) => key.slice(prefix.length, -3));
   const paths = new Map<string, number>();
   const aliases = new Map<string, number>();
