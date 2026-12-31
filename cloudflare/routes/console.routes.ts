@@ -274,7 +274,14 @@ export async function handleConsoleAdmin(
     case "/api/admin/console/me":
       return reply({
         role,
-        sections: { overview: true, keys: true, index: true, embedding: true, wiki_admin: false, system: false },
+        sections: {
+          overview: true,
+          keys: true,
+          index: true,
+          embedding: true,
+          wiki_admin: isFeatureEnabled(env.HISTORY_TOOLS) || isFeatureEnabled(env.TRASH_TOOLS),
+          system: true,
+        },
         csrf: await consoleCsrfToken(env, session!),
         writeUntil: Math.min(session!.exp, (session!.totp_at ?? 0) + 900_000),
       });

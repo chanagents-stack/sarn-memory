@@ -22,6 +22,8 @@ import { managedAuth, manageKeys } from "./keys.routes";
 import { handleEmbeddingAdmin } from "./embedding-admin.routes";
 import { handleConsoleAdmin } from "./console.routes";
 import { handleIndexAdmin } from "./index-admin.routes";
+import { handleWikiAdmin } from "./wiki-admin.routes";
+import { handleSystemAdmin } from "./system-admin.routes";
 import { readBoundedJson, BodyTooLarge } from "../middleware/body";
 
 const SESSION_COOKIE = "sarn_session";
@@ -720,6 +722,16 @@ export async function handleAuthRoutes(
     case "/api/admin/index/resume":
     case "/api/admin/index/events":
       return handleIndexAdmin(request, env, await readSession(request, env), url, ctx);
+    case "/api/admin/wiki/documents":
+    case "/api/admin/wiki/history":
+    case "/api/admin/wiki/version":
+    case "/api/admin/wiki/trash":
+    case "/api/admin/wiki/restore-version":
+    case "/api/admin/wiki/restore-trash":
+      return handleWikiAdmin(request, env, await readSession(request, env), url);
+    case "/api/admin/system/overview":
+    case "/api/admin/system/activity":
+      return handleSystemAdmin(request, env, await readSession(request, env), url);
     case "/api/auth/google":
       return request.method === "GET"
         ? handleGoogleLogin(request, env, url)

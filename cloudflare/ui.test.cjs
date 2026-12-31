@@ -177,11 +177,37 @@ test("IndexStatusPanel and IndexJobsView show explicit zero catalog, accepted !=
   assert.match(adminJobsHtml, /รันต่อเฉพาะรายการที่ล้มเหลว/);
 });
 
+test("SystemSecurityView displays L5/L6 separation and marks unsupported L6 actions unavailable", () => {
+  const { SystemSecurityView } = loadTsx("components/connect/SystemSecurityPanel.tsx");
+  const html = renderToStaticMarkup(React.createElement(SystemSecurityView, {
+    overview: {
+      checked_at: "2027-01-01T00:00:00.000Z",
+      role: "admin",
+      auth: { mode: "dual-auth", rate_mode: "auth", mfa_enforced: true, universal_admin_bearer: false },
+      bindings: { key_db: true, search_db: true, wiki_bucket: true, wiki_vectorize: true, workers_ai: false, credential_store: true },
+      flags: { RBAC_V2: true },
+      rbac: { current_role: "admin", owner_count: 1, admin_count: 2 },
+      keys_summary: { available: true, total: 3, active: 2, revoked: 1, expired: 0, expiring_within_7d: 1, allowed_expiry_days: [7, 30, 90] },
+      l6_scoped_operations: [{ id: "policy_update", label: "ปรับนโยบาย", available: false, reason: "future" }],
+    },
+    loading: false,
+    error: "",
+    activities: [],
+    actLoading: false,
+    actError: "",
+    actionFilter: "",
+    nextCursor: null,
+  }));
+  assert.match(html, /L5 Admin/);
+  assert.match(html, /7 \/ 30 \/ 90 วัน/);
+  assert.match(html, /ยังไม่เปิดใช้งาน/);
+});
+
 test("export contains report-only CSP and build-specific Next hashes",()=>{
   const rules=fs.readFileSync("out/_headers","utf8");
   assert.match(rules,/Content-Security-Policy-Report-Only: .*script-src 'self'/);
   assert.doesNotMatch(rules,/unsafe-inline|unsafe-eval/);
-  for(const p of ["/","/graph/","/login/","/connect/","/connect/console/","/connect/keys/","/connect/index/","/connect/embedding/","/wiki/"]){
+  for(const p of ["/","/graph/","/login/","/connect/","/connect/console/","/connect/keys/","/connect/index/","/connect/embedding/","/connect/wiki-admin/","/connect/system/","/wiki/"]){
     assert.ok(rules.includes("\n"+p+"\n  X-Sarn-Script-Hashes: 'sha256-"),p);
   }
 });

@@ -121,7 +121,7 @@ test("console me returns server-confirmed role and sections without secrets", as
   assertNoSecrets(text);
   const body = JSON.parse(text);
   assert.equal(body.role, "owner"); // OWNER_EMAILS unset → KEY_ADMIN_EMAILS are owners (existing rbac policy)
-  assert.deepEqual(body.sections, { overview: true, keys: true, index: true, embedding: true, wiki_admin: false, system: false });
+  assert.deepEqual(body.sections, { overview: true, keys: true, index: true, embedding: true, wiki_admin: false, system: true });
 });
 
 test("console status reports zero catalog explicitly, unknown cron, and never calls the provider", async () => {
