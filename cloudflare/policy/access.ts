@@ -297,9 +297,16 @@ export async function isPathRetired(
 }
 
 /**
- * Checks whether a path is currently tombstoned in trash (R04 read gate).
+ * Checks whether a path at `currentEtag` is currently tombstoned in trash (ETag-aware).
+ * If `currentEtag` differs from the trashed `source_etag`, returns false so newer
+ * accepted bytes at the same path remain visible and recoverable while the old
+ * trashed snapshot stays preserved in `trash_records`.
  */
-export async function isPathTrashed(env: Env, relativePath: string): Promise<boolean> {
+export async function isPathTrashed(
+  env: Env,
+  relativePath: string,
+  currentEtag?: string | null,
+): Promise<boolean> {
   if (!env.SEARCH_DB) return false;
   try {
     const active = await env.SEARCH_DB.prepare(
@@ -308,6 +315,15 @@ export async function isPathTrashed(env: Env, relativePath: string): Promise<boo
       .bind(relativePath)
       .first();
     if (active) return false;
+    if (currentEtag) {
+      const cleanEtag = currentEtag.replace(/^"|"$/g, "");
+      const trashed = await env.SEARCH_DB.prepare(
+        "SELECT trash_id FROM trash_records WHERE original_path = ? AND state = 'trashed' AND source_etag = ? LIMIT 1",
+      )
+        .bind(relativePath, cleanEtag)
+        .first();
+      return Boolean(trashed);
+    }
     const trashed = await env.SEARCH_DB.prepare(
       "SELECT trash_id FROM trash_records WHERE original_path = ? AND state = 'trashed' LIMIT 1",
     )

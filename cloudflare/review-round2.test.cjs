@@ -566,3 +566,115 @@ test("Key permission update: upgrade existing legacy read key to L3 + add-ons + 
   assert.ok(downTools.includes("wiki_list"));
   assert.ok(!downTools.includes("wiki_write") && !downTools.includes("wiki_move") && !downTools.includes("wiki_reindex"));
 });
+
+test("Round 4: Conditional create on logically moved path succeeds with new doc_id; newer bytes at trashed path stay visible & indexed", async (t) => {
+  const { trashDocument } = require("../.wrangler/rate-test/services/trash.js");
+  const editKey = "e".repeat(40);
+  const mf = new Miniflare(
+    convertV4MiniflareOptions({
+      modules: true,
+      scriptPath: ".wrangler/oauth-dist/oauth.js",
+      compatibilityDate: "2025-05-01",
+      kvNamespaces: ["OAUTH_KV"],
+      d1Databases: ["KEY_DB", "SEARCH_DB"],
+      r2Buckets: ["WIKI_BUCKET"],
+      bindings: {
+        RATE_MODE: "off",
+        SEARCH_CATALOG: "true",
+        STRUCTURE_TOOLS: "true",
+        HISTORY_TOOLS: "true",
+        TRASH_TOOLS: "true",
+        AGENT_KEYS_JSON: JSON.stringify({ editor: { key: editKey, scope: "edit" } }),
+      },
+    }),
+  );
+  t.after(() => mf.dispose());
+
+  const bucket = await mf.getR2Bucket("WIKI_BUCKET");
+  const searchDb = await mf.getD1Database("SEARCH_DB");
+  await execSchema(searchDb, "cloudflare/search-catalog.sql");
+
+  const authHeaders = {
+    Authorization: "Bearer " + editKey,
+    "X-Sarn-Agent-Id": "editor",
+    "Content-Type": "application/json",
+  };
+  const api = (path, opt = {}) =>
+    mf.dispatchFetch("https://local.test" + path, { ...opt, headers: { ...authHeaders, ...(opt.headers || {}) } });
+
+  // 1. Create notes/old.md, move to archive/new.md -> old GET 404, dest GET 200
+  const c1 = await api("/api/wiki/notes/old.md", {
+    method: "PUT",
+    headers: { "If-None-Match": "*" },
+    body: JSON.stringify({ content: "# Original Old" }),
+  });
+  assert.equal(c1.status, 200);
+  const c1Data = await c1.json();
+
+  const localEnv = { WIKI_BUCKET: bucket, SEARCH_DB: searchDb, WIKI_PREFIX: "wiki/", SEARCH_CATALOG: "true", TRASH_TOOLS: "true" };
+  const actor = { actor: "editor", role: "agent", scope: "edit", label: "Editor" };
+  const mvPrev = await moveDocument(localEnv, actor, {
+    path: "notes/old.md",
+    destination: "archive/new.md",
+    if_match: c1Data.etag,
+    dry_run: true,
+  });
+  const mvExec = await moveDocument(localEnv, actor, {
+    path: "notes/old.md",
+    destination: "archive/new.md",
+    if_match: c1Data.etag,
+    dry_run: false,
+    approved_plan_id: mvPrev.data.plan_id,
+  });
+  assert.equal(mvExec.ok, true);
+
+  assert.equal((await api("/api/wiki/notes/old.md")).status, 404);
+  assert.equal((await api("/api/wiki/archive/new.md")).status, 200);
+
+  // Create brand-new unrelated note at notes/old.md with If-None-Match: * -> MUST succeed (200) with NEW doc_id!
+  const c2 = await api("/api/wiki/notes/old.md", {
+    method: "PUT",
+    headers: { "If-None-Match": "*" },
+    body: JSON.stringify({ content: "# Brand New Unrelated" }),
+  });
+  assert.equal(c2.status, 200);
+  const c2Data = await c2.json();
+  assert.notEqual(c2Data.doc_id, c1Data.doc_id);
+  const readNew = await (await api("/api/wiki/notes/old.md")).json();
+  assert.equal(readNew.content, "# Brand New Unrelated");
+
+  // 2. Trash notes/tr-race.md, then write newer bytes (new ETag) directly to R2 -> GET MUST return 200 & reconcile MUST index!
+  const t1 = await api("/api/wiki/notes/tr-race.md", {
+    method: "PUT",
+    headers: { "If-None-Match": "*" },
+    body: JSON.stringify({ content: "# Trashed Version" }),
+  });
+  const t1Data = await t1.json();
+  const trPrev = await trashDocument(localEnv, actor, {
+    path: "notes/tr-race.md",
+    if_match: t1Data.etag,
+    dry_run: true,
+  });
+  const trExec = await trashDocument(localEnv, actor, {
+    path: "notes/tr-race.md",
+    if_match: t1Data.etag,
+    dry_run: false,
+    approved_plan_id: trPrev.data.plan_id,
+  });
+  assert.equal(trExec.ok, true);
+  assert.equal((await api("/api/wiki/notes/tr-race.md")).status, 404);
+
+  // Concurrent newer bytes saved to R2 at same path (different ETag)
+  await bucket.put("wiki/notes/tr-race.md", "# Newer Accepted Post-Trash Bytes", {
+    onlyIf: { etagMatches: t1Data.etag },
+  });
+  const getNewer = await api("/api/wiki/notes/tr-race.md");
+  assert.equal(getNewer.status, 200);
+  assert.equal((await getNewer.json()).content, "# Newer Accepted Post-Trash Bytes");
+
+  // Reconcile indexes the newer bytes as an active document while preserving the old trash record!
+  const rec = await reconcileCatalog(localEnv, { resetCursor: true });
+  assert.ok(rec.indexed >= 1);
+  const trashRow = await searchDb.prepare("SELECT state FROM trash_records WHERE trash_id = ?").bind(trExec.data.trash_id).first();
+  assert.equal(trashRow.state, "trashed");
+});

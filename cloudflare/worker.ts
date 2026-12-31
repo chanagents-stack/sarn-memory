@@ -1423,7 +1423,7 @@ async function dispatchApi(request: Request, env: Env, url: URL, ctx: RateContex
       if (!obj) return apiJson(request, env, { error: "not_found", key: r2Key }, 404);
       if (
         (isFeatureEnabled(env.SEARCH_CATALOG) || isFeatureEnabled(env.TRASH_TOOLS) || isFeatureEnabled(env.STRUCTURE_TOOLS)) &&
-        ((await isPathRetired(env, relativePath, obj.etag)) || (await isPathTrashed(env, relativePath)))
+        ((await isPathRetired(env, relativePath, obj.etag)) || (await isPathTrashed(env, relativePath, obj.etag)))
       ) {
         return apiJson(request, env, { error: "not_found", key: r2Key }, 404);
       }
@@ -1448,11 +1448,31 @@ async function dispatchApi(request: Request, env: Env, url: URL, ctx: RateContex
         return apiJson(request, env, { error: "conflict", message: "Concurrent mutation in progress; retry" }, 409);
       }
       try {
-        const saved = await bucket.put(r2Key, parsed.data.content, condition);
+        const isCreate = request.headers.get("if-none-match") === "*";
+        let saved = await bucket.put(r2Key, parsed.data.content, condition);
+        // Round 4 fix: If conditional create (If-None-Match: *) hits a logically retired
+        // (moved/trashed) old R2 object, verify its exact retired ETag and conditionally replace
+        // against that ETag (never blind overwrite), minting a fresh immutable doc_id.
+        if (!saved && isCreate && env.SEARCH_DB) {
+          const existingObj = await bucket.get(r2Key);
+          if (
+            existingObj &&
+            ((await isPathRetired(env, relativePath, existingObj.etag)) ||
+              (await isPathTrashed(env, relativePath, existingObj.etag)))
+          ) {
+            saved = await bucket.put(r2Key, parsed.data.content, {
+              onlyIf: { etagMatches: existingObj.etag },
+            });
+            if (saved) {
+              await env.SEARCH_DB.prepare("DELETE FROM retired_paths WHERE path = ? AND retired_etag = ?")
+                .bind(relativePath, existingObj.etag)
+                .run();
+            }
+          }
+        }
         if (!saved) return apiJson(request, env, { error: "conflict", message: "Read the page again and merge changes" }, 412);
         const summary = typeof parsed.data.summary === "string" ? parsed.data.summary : "Updated wiki page";
         await appendWikiLog(bucket, prefix, actorId, "WRITE_WIKI", relativePath, summary);
-        const isCreate = request.headers.get("if-none-match") === "*";
         const catalogHook = isFeatureEnabled(env.SEARCH_CATALOG) && env.SEARCH_DB
           ? await recordWriteAndEnqueue(env, {
               relativePath,

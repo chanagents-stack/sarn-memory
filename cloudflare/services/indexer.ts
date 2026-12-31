@@ -574,7 +574,7 @@ export async function reconcileCatalog(
     // F2/R04: Never resurrect a logically retired (moved/trashed) object at its retired ETag.
     // If a concurrent writer saved newer bytes (new ETag), it is NOT retired and WILL be indexed.
     if (await isPathRetired(env, relativePath, obj.etag)) continue;
-    if (await isPathTrashed(env, relativePath)) continue;
+    if (await isPathTrashed(env, relativePath, obj.etag)) continue;
 
     scanned++;
     seenPaths.add(relativePath);
