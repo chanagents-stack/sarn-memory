@@ -12,7 +12,8 @@ import type { D1DatabaseLike, Env, SessionPayload } from "../types";
 import { isFeatureEnabled } from "../policy/access";
 import { isHumanAdmin, isHumanOwner } from "../policy/rbac";
 import { buildGenerationId, type EmbeddingProfileRecord } from "../services/embedding";
-import { getIndexJob } from "../services/jobs";
+import { getAdminIndexJobDetail } from "../services/jobs";
+import { consoleCsrfToken } from "./index-admin.routes";
 
 const JOB_STATUSES = new Set([
   "queued", "accepted", "pending", "running", "succeeded", "partial", "failed", "cancel_requested", "cancelled",
@@ -274,6 +275,8 @@ export async function handleConsoleAdmin(
       return reply({
         role,
         sections: { overview: true, keys: true, index: true, embedding: true, wiki_admin: false, system: false },
+        csrf: await consoleCsrfToken(env, session!),
+        writeUntil: Math.min(session!.exp, (session!.totp_at ?? 0) + 900_000),
       });
     case "/api/admin/console/status":
       return reply(await consoleStatus(env, role));
@@ -284,7 +287,7 @@ export async function handleConsoleAdmin(
       if (!/^[A-Za-z0-9_.:-]{1,128}$/.test(jobId)) return reply({ error: "invalid_job_id" }, 400);
       if (!env.SEARCH_DB) return reply({ error: "search_db_not_bound" }, 503);
       try {
-        const result = await getIndexJob(env, { actor: session!.sub, role: "human" }, jobId);
+        const result = await getAdminIndexJobDetail(env, { actor: session!.sub, role: "human" }, jobId);
         if (!result.ok) return reply({ error: result.error }, result.status);
         return reply(result.data);
       } catch {

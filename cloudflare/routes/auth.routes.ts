@@ -21,6 +21,7 @@ import { overloaded } from "../middleware/rate-observe";
 import { managedAuth, manageKeys } from "./keys.routes";
 import { handleEmbeddingAdmin } from "./embedding-admin.routes";
 import { handleConsoleAdmin } from "./console.routes";
+import { handleIndexAdmin } from "./index-admin.routes";
 import { readBoundedJson, BodyTooLarge } from "../middleware/body";
 
 const SESSION_COOKIE = "sarn_session";
@@ -699,6 +700,7 @@ export async function handleAuthRoutes(
   request: Request,
   env: Env,
   url: URL,
+  ctx?: { waitUntil(p: Promise<unknown>): void },
 ): Promise<Response | null> {
   switch (url.pathname) {
     case "/api/admin/keys":
@@ -712,6 +714,12 @@ export async function handleAuthRoutes(
     case "/api/admin/index/jobs":
     case "/api/admin/index/job":
       return handleConsoleAdmin(request, env, await readSession(request, env), url);
+    case "/api/admin/index/preview":
+    case "/api/admin/index/execute":
+    case "/api/admin/index/cancel":
+    case "/api/admin/index/resume":
+    case "/api/admin/index/events":
+      return handleIndexAdmin(request, env, await readSession(request, env), url, ctx);
     case "/api/auth/google":
       return request.method === "GET"
         ? handleGoogleLogin(request, env, url)

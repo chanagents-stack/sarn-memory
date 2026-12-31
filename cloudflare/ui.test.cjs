@@ -114,9 +114,11 @@ test("AdminConsoleView enforces unauthorized, 2FA, denied and server-gated navig
   assert.doesNotMatch(adminHtml, /\/connect\/wiki-admin\/|\/connect\/system\//);
 });
 
-test("IndexStatusPanel and IndexJobsView show explicit zero catalog, accepted != ready, and disabled Wave B actions", () => {
+test("IndexStatusPanel and IndexJobsView show explicit zero catalog, accepted != ready, and T3 Manual Index controls", () => {
   const { default: IndexStatusPanel } = loadTsx("components/connect/IndexStatusPanel.tsx");
-  const { IndexJobsView } = loadTsx("components/connect/IndexJobsPanel.tsx");
+  const { IndexJobsView } = loadTsx("components/connect/IndexJobsPanel.tsx", {
+    "@/components/Session": { sessionChanged: () => {} },
+  });
 
   const zeroHtml = renderToStaticMarkup(React.createElement(IndexStatusPanel, {
     mode: "overview",
@@ -138,18 +140,41 @@ test("IndexStatusPanel and IndexJobsView show explicit zero catalog, accepted !=
   assert.match(zeroHtml, /Accepted \(ยังไม่ยืนยันการค้นพบ\)/);
   assert.match(zeroHtml, /ยังไม่ทราบ/);
 
-  const jobsHtml = renderToStaticMarkup(React.createElement(IndexJobsView, {
+  // L5 Admin sees Rebuild disabled; preview & execute controls render cleanly
+  const adminJobsHtml = renderToStaticMarkup(React.createElement(IndexJobsView, {
+    role: "admin",
+    operation: "catalog_scan",
+    prefix: "notes/",
+    maxDocuments: 50,
+    maxTokens: 100000,
+    preview: {
+      plan_id: "plan_idx_1",
+      operation: "catalog_scan",
+      scope_prefix: "notes/",
+      generation: null,
+      expires_at: "2027-01-01T00:15:00.000Z",
+      estimated_input_tokens: 1200,
+      manifest_summary: { total_documents: 2, oversized_skipped: 0, sample_paths: ["notes/a.md"] },
+      warnings: [],
+    },
+    busy: false,
+    needsMfa: false,
+    mfaCode: "",
+    actionNotice: "",
+    actionError: "",
     jobs: [],
     loading: false,
     error: "",
     statusFilter: "",
     nextCursor: null,
-    selectedJob: null,
+    selectedJob: { job_id: "job_1", status: "partial", operation: "catalog_scan", processed_count: 1, total_items: 2, failed_count: 1, estimated_tokens: 1200, sanitized_error: "index_failed" },
+    selectedEvents: [],
     detailError: "",
   }));
-  assert.match(jobsHtml, /ยังไม่เปิดใช้งาน — รอขั้นตอน T3/);
-  const disabledButtons = jobsHtml.match(/disabled=""/g) || [];
-  assert.equal(disabledButtons.length, 3, "all 3 manual actions must be disabled in Wave A");
+  assert.match(adminJobsHtml, /Owner L6/);
+  assert.match(adminJobsHtml, /plan_idx_1/);
+  assert.match(adminJobsHtml, /ยืนยันและเข้าคิวงาน/);
+  assert.match(adminJobsHtml, /รันต่อเฉพาะรายการที่ล้มเหลว/);
 });
 
 test("export contains report-only CSP and build-specific Next hashes",()=>{

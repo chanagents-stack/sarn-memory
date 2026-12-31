@@ -63,7 +63,7 @@ export interface ConsoleStatus {
     | { configured: false }
     | {
         configured: true;
-        provider: "9router" | "workers_ai";
+        provider: "9router" | "vercel_ai_gateway" | "workers_ai";
         model_id: string;
         dimensions: number;
         enabled: boolean;

@@ -51,7 +51,7 @@ import {
 import { getIndexStatus, listDocuments } from "./services/catalog";
 import { drainOutbox, promoteAcceptedVectors, recordWriteAndEnqueue, reconcileCatalog } from "./services/indexer";
 import { findRelatedDocuments, hybridSearch } from "./services/retrieval";
-import { cancelIndexJob, getIndexJob, submitReindex } from "./services/jobs";
+import { cancelIndexJob, getIndexJob, stepIndexJobs, submitReindex } from "./services/jobs";
 import { finishCronRun, startCronRun, type CronRunSummary } from "./services/console-metrics";
 import { mkdirFolder, moveDocument, moveFolder, renameDocument } from "./services/structure";
 import { diffVersions, listHistory, readVersion, recordRevision, restoreVersion } from "./services/history";
@@ -1032,7 +1032,7 @@ async function dispatchApi(request: Request, env: Env, url: URL, ctx: RateContex
   }
 
   // OAuth / 2FA / session routes
-  const authRouteResponse = await handleAuthRoutes(request, env, url);
+  const authRouteResponse = await handleAuthRoutes(request, env, url, ctx);
   if (authRouteResponse) return authRouteResponse;
 
   if (url.pathname === "/api/health" && request.method === "GET") {
@@ -1832,6 +1832,8 @@ export default {
           stage = "promote";
           const p = await promoteAcceptedVectors(env, 20);
           summary.vectors = { checked: p.checked, promoted: p.promoted };
+          stage = "jobs";
+          await stepIndexJobs(env, { maxItems: 5 });
         } catch {
           summary.status = stage === "outbox" ? "failed" : "partial";
           summary.error_code = `${stage}_failed`;

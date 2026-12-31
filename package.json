@@ -8,7 +8,7 @@
     "test:catalog": "npm run test:rate && wrangler deploy --dry-run --outdir .wrangler/oauth-dist && node --test cloudflare/catalog.test.cjs",
     "test:wave2": "npm run test:rate && wrangler deploy --dry-run --outdir .wrangler/oauth-dist && node --test cloudflare/wave2.test.cjs",
     "test:wave3": "npm run test:rate && wrangler deploy --dry-run --outdir .wrangler/oauth-dist && node --test cloudflare/wave3.test.cjs",
-    "test:all": "npm run typecheck && npm run test:hardening && node --test cloudflare/catalog.test.cjs cloudflare/wave2.test.cjs cloudflare/wave3.test.cjs cloudflare/review-fixes.test.cjs cloudflare/review-round2.test.cjs cloudflare/oauth-capabilities.test.cjs cloudflare/vector-rollout.test.cjs cloudflare/console.test.cjs",
+    "test:all": "npm run typecheck && npm run test:hardening && node --test cloudflare/catalog.test.cjs cloudflare/wave2.test.cjs cloudflare/wave3.test.cjs cloudflare/review-fixes.test.cjs cloudflare/review-round2.test.cjs cloudflare/oauth-capabilities.test.cjs cloudflare/vector-rollout.test.cjs cloudflare/console.test.cjs cloudflare/index-admin.test.cjs",
     "test:staging:oauth": "wrangler deploy --dry-run --outdir .wrangler/oauth-dist && node --test cloudflare/oauth-capabilities.test.cjs",
     "test:oauth": "wrangler deploy --dry-run --outdir .wrangler/oauth-dist && node --test cloudflare/oauth.test.cjs",
     "test:security": "npm run test:rate && node --test cloudflare/security.test.cjs cloudflare/keys.test.cjs cloudflare/mcp.test.cjs",
