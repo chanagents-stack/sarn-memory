@@ -52,6 +52,7 @@ import { getIndexStatus, listDocuments } from "./services/catalog";
 import { drainOutbox, promoteAcceptedVectors, recordWriteAndEnqueue, reconcileCatalog } from "./services/indexer";
 import { findRelatedDocuments, hybridSearch } from "./services/retrieval";
 import { cancelIndexJob, getIndexJob, submitReindex } from "./services/jobs";
+import { finishCronRun, startCronRun, type CronRunSummary } from "./services/console-metrics";
 import { mkdirFolder, moveDocument, moveFolder, renameDocument } from "./services/structure";
 import { diffVersions, listHistory, readVersion, recordRevision, restoreVersion } from "./services/history";
 import { listActivity, listTrash, restoreTrash, trashDocument } from "./services/trash";
@@ -1800,20 +1801,44 @@ export default {
   async scheduled(_event: unknown, env: Env, ctx: RateContext): Promise<void> {
     // R06 & F3: Periodic durable outbox drain, bounded catalog reconciliation, and async vector promotion.
     // Respects embedding_profiles.auto_index so background Cron NEVER embeds the whole Wiki without approval.
-    if (!isFeatureEnabled(env.AUTO_INDEX) || !env.SEARCH_DB || !env.WIKI_BUCKET) return;
+    // Each run is summarised (counts, stage, sanitized code) in cron_runs for the Admin Console.
+    if (!env.SEARCH_DB) return;
+    if (!isFeatureEnabled(env.AUTO_INDEX) || !env.WIKI_BUCKET) {
+      const skippedAt = Date.now();
+      ctx.waitUntil(finishCronRun(env, null, skippedAt, {
+        status: "skipped",
+        skip_reason: !isFeatureEnabled(env.AUTO_INDEX) ? "auto_index_disabled" : "wiki_bucket_not_bound",
+      }));
+      return;
+    }
     ctx.waitUntil(
       (async () => {
-        await drainOutbox(env, 25);
-        const profile = await env.SEARCH_DB!
-          .prepare("SELECT auto_index FROM embedding_profiles WHERE profile_id = 'default'")
-          .first<{ auto_index: number }>()
-          .catch(() => null);
-        const allowVectorEmbed = profile ? Boolean(profile.auto_index) : false;
-        await reconcileCatalog(env, { maxDocuments: 50, allowVectorEmbed });
-        await promoteAcceptedVectors(env, 20);
-      })().catch(() => {
-        console.warn("scheduled_auto_index_failed");
-      }),
+        const startedAt = Date.now();
+        const runId = await startCronRun(env, startedAt);
+        const summary: CronRunSummary = { status: "succeeded" };
+        let stage = "outbox";
+        try {
+          summary.outbox = await drainOutbox(env, 25);
+          stage = "profile";
+          const profile = await env.SEARCH_DB!
+            .prepare("SELECT auto_index FROM embedding_profiles WHERE profile_id = 'default'")
+            .first<{ auto_index: number }>()
+            .catch(() => null);
+          const allowVectorEmbed = profile ? Boolean(profile.auto_index) : false;
+          summary.vector_embed_allowed = allowVectorEmbed;
+          stage = "reconcile";
+          const r = await reconcileCatalog(env, { maxDocuments: 50, allowVectorEmbed });
+          summary.reconcile = { scanned: r.scanned, indexed: r.indexed, deleted: r.deleted, completed_pass: r.completed_pass };
+          stage = "promote";
+          const p = await promoteAcceptedVectors(env, 20);
+          summary.vectors = { checked: p.checked, promoted: p.promoted };
+        } catch {
+          summary.status = stage === "outbox" ? "failed" : "partial";
+          summary.error_code = `${stage}_failed`;
+          console.warn("scheduled_auto_index_failed");
+        }
+        await finishCronRun(env, runId, startedAt, summary);
+      })(),
     );
   },
 };
