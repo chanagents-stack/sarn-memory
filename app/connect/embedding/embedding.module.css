@@ -1,6 +1,6 @@
-.page { width: min(100% - 2rem, 760px); margin: 3rem auto 5rem; }
-.page nav { font-size: .9rem; }
-.page h1 { margin: 1rem 0 .4rem; font-size: clamp(1.8rem, 5vw, 2.8rem); }
+.page { width: 100%; margin: 0; }
+.embedded { width: 100%; margin: 0; }
+.page h1 { margin: 0 0 .4rem; font-size: clamp(1.5rem, 3.5vw, 2.1rem); color: var(--ink); letter-spacing: -0.03em; }
 .status { display: grid; grid-template-columns: repeat(auto-fit, minmax(155px, 1fr)); gap: 1rem; }
 .status div, .card { border: 1px solid color-mix(in srgb, currentColor 24%, transparent); border-radius: 14px; padding: 1rem; }
 .status dd { margin: .25rem 0 0; font-weight: 600; }

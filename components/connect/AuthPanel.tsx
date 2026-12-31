@@ -33,8 +33,11 @@ export function AccountIntro() {
   if (view.kind === "signed-in") return <>
     <span className="eyebrow">พื้นที่ของทีม</span>
     <h2 id="auth-title">บัญชีของฉัน</h2>
-    <p>เปิดกราฟเพื่ออ่านหน้า Wiki และสำรวจความเชื่อมโยงได้ทันที ผู้ดูแลสามารถจัดการสิทธิ์ของ Agent ได้จากบัญชีนี้</p>
-    <a href="/connect/keys/" className="btn btnGhost" style={{marginTop: 22}}>จัดการ Agent API Key</a>
+    <p>เปิดกราฟเพื่ออ่านหน้า Wiki และสำรวจความเชื่อมโยงได้ทันที ผู้ดูแลสามารถจัดการระบบ Agent, Search &amp; Index และ API Key ได้จาก Admin Console</p>
+    <div style={{ display: "flex", flexWrap: "wrap", gap: 10, marginTop: 22 }}>
+      <a href="/connect/console/" className="btn btnPrimary">เปิด Admin Console</a>
+      <a href="/connect/keys/" className="btn btnGhost">จัดการ Agent API Key</a>
+    </div>
   </>;
   if (view.kind === "two-factor") return <>
     <span className="eyebrow">ยืนยันตัวตนสองขั้นตอน</span>

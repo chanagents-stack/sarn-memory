@@ -49,9 +49,9 @@ export default function SiteHeader() {
           <span className={styles.sep} aria-hidden="true">
             ·
           </span>
-          <span className={styles.announceMuted}>กำหนดสิทธิ์และอายุคีย์แยกราย Agent</span>
-          <a href="/connect/keys/" className={styles.announceLink}>
-            จัดการคีย์ <Icon name="arrowRight" size={11} />
+          <span className={styles.announceMuted}>จัดการสิทธิ์ Agent, Search &amp; Index และสถานะระบบ</span>
+          <a href="/connect/console/" className={styles.announceLink}>
+            Admin Console <Icon name="arrowRight" size={11} />
           </a>
         </div>
       </div>

@@ -1,8 +1,8 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import Link from "next/link";
 import Icon from "@/components/Icon";
+import AdminConsoleShell from "@/components/connect/AdminConsoleShell";
 import { useSession, sessionChanged } from "@/components/Session";
 import s from "./keys.module.css";
 
@@ -96,14 +96,16 @@ function formatRight(k: RecordKey, addons: string[], prefixes: string[]): string
 
 export default function KeysPage() {
   const session = useSession();
-  if (session.kind !== "signed-in") return <main className={s.page}>
-    <h1>จัดการ API Key</h1>
-    {session.kind === "loading" ? <p>กำลังตรวจสอบเซสชัน…</p> :
-      session.kind === "error" ? <button onClick={sessionChanged}>ตรวจสอบเซสชันอีกครั้ง</button> :
-      session.kind === "two-factor" ? <a className="btn btnPrimary" href="/connect/#auth">ยืนยัน 2FA ต่อ</a> :
-      <a className="btn btnPrimary" href="/api/auth/google?next=%2Fconnect%2Fkeys%2F">เข้าสู่ระบบผู้ดูแล</a>}
-  </main>;
-  return <KeyManager key={session.actor.id + session.expiresAt} />;
+  const keyProp = session.kind === "signed-in" ? session.actor.id + session.expiresAt : "anon";
+  return (
+    <AdminConsoleShell
+      activeSection="keys"
+      pageTitle="Agents & API Keys"
+      nextPath="/connect/keys/"
+    >
+      <KeyManager key={keyProp} />
+    </AdminConsoleShell>
+  );
 }
 
 function KeyManager() {
@@ -246,8 +248,7 @@ function KeyManager() {
     finally { setBusy(false); }
   }
 
-  if (access !== "ready") return <main className={s.page}>
-    <nav><Link href="/connect/">แนวคิดการทำงาน</Link> / API Keys · <Link href="/connect/embedding/">โมเดล Embedding</Link></nav>
+  if (access !== "ready") return <div className={s.page}>
     <div className={s.heading}><div><h1>จัดการ API Key</h1>
       <p role="status">{access === "loading" ? "กำลังตรวจสอบสิทธิ์…" : access === "error" ? "โหลดรายการไม่ได้ กรุณาลองใหม่" :
         access === "denied" ? "บัญชีนี้ไม่มีสิทธิ์จัดการคีย์" : "กรุณายืนยันตัวตนด้วยบัญชีผู้ดูแล"}</p></div>
@@ -255,7 +256,7 @@ function KeyManager() {
         access !== "loading" && <a className="btn btnPrimary" href="/connect/#auth">ตรวจสอบบัญชี</a>}
     </div>
     <div className={s.banner}><Icon name="shield"/>ผู้ดูแลกำหนดและเพิกถอนสิทธิ์ของ Agent แต่ละตัวได้ที่นี่</div>
-  </main>;
+  </div>;
 
   const status = (k: Entry) => k.revoked_at ? 2 : k.expires_at <= now ? 3 : 1;
   const active = keys.filter(k => status(k) === 1);
@@ -271,8 +272,7 @@ function KeyManager() {
     ? (target.role_preset || (target.rawScope === "ingest" ? "ingest" : target.rawScope === "edit" ? "L2" : "L1"))
     : "L1";
 
-  return <main className={s.page}>
-    <nav aria-label="ตำแหน่งหน้า"><Link href="/connect/">แนวคิดการทำงาน</Link> / API Keys · <Link href="/connect/embedding/">โมเดล Embedding</Link></nav>
+  return <div className={s.page}>
     <div className={s.heading}>
       <div><h1>จัดการ API Key</h1><p>กำหนดและปรับระดับสิทธิ์ของแต่ละ Agent (L1–L4, Add-ons, และโฟลเดอร์ที่อนุญาต)</p></div>
       <button className={s.primary} onClick={() => open("create")}><Icon name="plus" /> สร้าง API Key</button>
@@ -356,5 +356,5 @@ function KeyManager() {
         </div>
       </form>
     </dialog>
-  </main>;
+  </div>;
 }
