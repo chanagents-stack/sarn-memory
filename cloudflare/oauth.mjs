@@ -6,8 +6,10 @@ import {
 import worker from "./worker.ts";
 import { authenticateRequest } from "./routes/auth.routes.ts";
 import { randomToken, sha256Base64Url } from "./security/crypto-totp.ts";
+import { ADDON_CAPABILITIES, PRESET_CAPABILITIES, resolveCapabilitiesForKey } from "./policy/rbac.ts";
 
-const issuer = "https://sarn-memory.chan-agents.workers.dev";
+const defaultIssuer = "https://sarn-memory.chan-agents.workers.dev";
+function createOAuthHandler(issuer) {
 const resource = issuer + "/oauth/mcp";
 const callback = (u) =>
   typeof u === "string" &&
@@ -42,27 +44,20 @@ function identity(key, agent) {
   if (agent) headers.set("X-Sarn-Agent-Id", agent);
   return new Request(issuer + "/api/mcp", { headers });
 }
+const permissionPreset = { read: "L1", edit: "L2", curator: "L3", maintainer: "L4" };
+
 function oauthGrantCapabilities(permission) {
-  if (permission === "curator") {
-    return ["document.read", "document.discover", "document.write", "structure.manage"];
-  }
-  if (permission === "edit") {
-    return ["document.read", "document.discover", "document.write"];
-  }
-  return ["document.read", "document.discover"];
+  if (permission === "ingest") return ["memory.ingest"];
+  return PRESET_CAPABILITIES[permissionPreset[permission]] ?? [];
 }
 
 function keyMatchesOAuthPermission(who, permission) {
   if (!who?.ok || who.role !== "agent") return false;
   if (permission === "read") return who.scope === "read";
   if (permission === "edit") return who.scope === "edit";
-  if (permission === "curator") {
-    const hasStructure =
-      who.preset === "L3" ||
-      who.preset === "L4" ||
-      (Array.isArray(who.capabilities) && who.capabilities.includes("structure.manage"));
-    return who.scope === "edit" && hasStructure;
-  }
+  if (permission === "curator") return who.scope === "edit" && (who.preset === "L3" || who.preset === "L4");
+  if (permission === "maintainer") return who.scope === "edit" && who.preset === "L4";
+  if (permission === "ingest") return who.scope === "ingest";
   return false;
 }
 
@@ -70,7 +65,32 @@ function allowedOAuthPermissions(env) {
   const perms = ["read"];
   if (env.OAUTH_ALLOW_EDIT === "true") perms.push("edit");
   if (env.OAUTH_ALLOW_STRUCTURE === "true") perms.push("curator");
+  if (env.OAUTH_ALLOW_MAINTAINER === "true") perms.push("maintainer");
+  if (env.OAUTH_ALLOW_ADDONS === "true") perms.push("ingest");
   return perms;
+}
+
+function allowedOAuthAddons(env) {
+  if (env.OAUTH_ALLOW_ADDONS !== "true") return [];
+  return ADDON_CAPABILITIES.filter(c => !c.startsWith("agent.") || env.A2A_TOOLS === "true");
+}
+
+const addonLabels = {
+  "memory.ingest": "นำเข้าไฟล์ต้นทาง",
+  "index.manage": "จัดการ Index และงาน Reindex",
+  "history.read": "อ่านประวัติเอกสาร",
+  "activity.read": "อ่านไทม์ไลน์กิจกรรม",
+  "agent.register": "ลงทะเบียน Agent ของตนเอง",
+  "agent.send": "ส่งงานไปยัง Agent และ Broadcast",
+  "agent.inbox": "อ่าน Inbox ของตนเองและ Broadcast",
+};
+
+function effectiveGrantCaps(props, env) {
+  // Previously issued grants never gain newly introduced capabilities.
+  const base = oauthGrantCapabilities(props.permission);
+  const selected = Array.isArray(props.grantCaps) ? props.grantCaps : base;
+  const allowed = new Set([...base, ...allowedOAuthAddons(env)]);
+  return selected.filter(c => allowed.has(c));
 }
 
 async function authorize(req, env) {
@@ -92,6 +112,8 @@ async function authorize(req, env) {
     const nonce = randomToken();
     const binding = await sha256Base64Url(nonce + req.url);
     const hasElevated = allowedPerms.length > 1;
+    const addons = allowedOAuthAddons(env);
+    const addonControl = addons.length ? `<fieldset><legend>สิทธิ์เสริม (เลือกเฉพาะที่คีย์ได้รับอนุญาต)</legend>${addons.map(c => `<label><input type="checkbox" name="addon" value="${c}"> ${addonLabels[c]}</label>`).join("")}</fieldset>` : "";
     const summaryText = hasElevated
       ? "อนุญาตให้ Dot / ChatGPT เชื่อมต่อ SARN MCP ตามระดับสิทธิ์ที่เลือกสูงสุด 7 วัน หรือจนกว่าคีย์จะหมดอายุหรือถูกเพิกถอน ระบบจะจำกัดสิทธิ์ไม่เกินขอบเขตที่ยินยอมในหน้านี้เสมอ"
       : "อนุญาตให้ ChatGPT อ่าน Wiki เท่านั้นผ่าน SARN MCP สูงสุด 7 วัน หรือจนกว่าคีย์จะหมดอายุหรือถูกเพิกถอน ระบบเก็บคีย์แบบเข้ารหัสใน Cloudflare KV และส่งเฉพาะโทเคน OAuth ให้ ChatGPT";
@@ -100,20 +122,23 @@ async function authorize(req, env) {
 <option value="read">อ่านและค้นหาเท่านั้น (L1 Reader)</option>
 ${allowedPerms.includes("edit") ? '<option value="edit">อ่าน ค้นหา และเขียนแก้ไข Wiki (L2 Contributor — แนะนำสำหรับ Dot)</option>' : ""}
 ${allowedPerms.includes("curator") ? '<option value="curator">อ่าน เขียน และจัดระเบียบโฟลเดอร์/ย้ายไฟล์ (L3 Curator)</option>' : ""}
+${allowedPerms.includes("maintainer") ? '<option value="maintainer">อ่าน เขียน จัดระเบียบ กู้คืนประวัติ และถังขยะ (L4 Maintainer)</option>' : ""}
+${allowedPerms.includes("ingest") ? '<option value="ingest">นำเข้าข้อมูลเท่านั้น (Legacy Ingest)</option>' : ""}
 </select></label>
-<p>คีย์ที่ใส่ต้องมีสิทธิ์ตรงกับระดับที่เลือก ระบบจะไม่อนุญาตสิทธิ์เสริม (เช่น reindex, history, trash) เกินขอบเขตที่เลือก</p>`
+<p>คีย์ต้องมีสิทธิ์ตรงกับระดับที่เลือก สิทธิ์เสริมต้องเลือกและมีอยู่ในคีย์จริง</p>`
       : `<p>ใช้คีย์เฉพาะ ChatGPT ที่มีสิทธิ์อ่าน Wiki เท่านั้น คีย์แก้ไขและนำเข้าใช้เชื่อมต่อไม่ได้</p>
 <input type="hidden" name="permission" value="read">`;
     return new Response(
       `<!doctype html><html lang="th"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>เชื่อมต่อ ChatGPT · SARN</title>
-<style>body{font:17px/1.65 system-ui;background:#181b15;color:#fff8f0;margin:8vh auto;max-width:29rem;padding:1.5rem}h1,a{color:#ffd9c8}input,select,button{font:inherit;padding:.6rem;border-radius:.5rem;border:none}input,select{display:block;width:100%;box-sizing:border-box;margin:.25rem 0 1rem}button{background:#ffd9c8;cursor:pointer}button+button{background:#ccc}</style>
+<style>body{font:17px/1.65 system-ui;background:#181b15;color:#fff8f0;margin:8vh auto;max-width:29rem;padding:1.5rem}h1,a{color:#ffd9c8}input,select,button{font:inherit;padding:.6rem;border-radius:.5rem;border:none}input,select{display:block;width:100%;box-sizing:border-box;margin:.25rem 0 1rem}button{background:#ffd9c8;cursor:pointer}button+button{background:#ccc}input[type=checkbox]{display:inline;width:auto;margin:.35rem}fieldset label{display:block}</style>
 <h1>SARN · เชื่อมต่อ ChatGPT</h1>
 <p>${summaryText}</p>
 <p><a href="/connect/keys/" target="_blank" rel="noopener noreferrer">จัดการคีย์ผ่านบัญชี SARN</a></p>
 <form method="post" autocomplete="off"><input type="hidden" name="nonce" value="${nonce}">
 <label>SARN Agent Key<input name="key" type="password" required maxlength="8192" autocomplete="off"></label>
 ${permissionControl}
+${addonControl}
 <button name="decision" value="allow">อนุญาต</button> <button name="decision" value="deny" formnovalidate>ยกเลิก</button></form></html>`,
       {
         headers: {
@@ -159,14 +184,29 @@ ${permissionControl}
   )
     return error(400);
   const requestedPerm = data.get("permission");
-  if (!key.startsWith("sarn_v1_")) return error(401, "Managed key required");
+  if (!key.startsWith("sarn_v1_")) {
+    return error(401, "ต้องใช้ Managed Agent Key (ขึ้นต้นด้วย sarn_v1_) ที่สร้างจากหน้า /connect/keys/");
+  }
   const who = await authenticateRequest(identity(key), env);
   if (!allowedPerms.includes(requestedPerm) || !keyMatchesOAuthPermission(who, requestedPerm))
     return error(
       who.ok ? 403 : who.status,
-      "Use a dedicated managed key matching the consented permission. Check its expiry or revocation and retry.",
+      who.ok
+        ? "ระดับสิทธิ์ของคีย์ไม่ตรงกับระดับที่เลือก (เช่น เลือก L3 Curator แต่คีย์เป็น L1/L2) — กรุณาปรับระดับคีย์ที่หน้า /connect/keys/ หรือเลือกระดับให้ตรงกับคีย์แล้วลองใหม่"
+        : "คีย์ไม่ถูกต้อง หมดอายุ หรือถูกเพิกถอนแล้ว — กรุณาตรวจสอบคีย์ในหน้า /connect/keys/ แล้วลองใหม่",
     );
-  const grantCaps = oauthGrantCapabilities(requestedPerm);
+  const requestedAddons = [...new Set(data.getAll("addon"))];
+  const keyCaps = resolveCapabilitiesForKey({
+    scope: who.scope,
+    preset: who.preset,
+    capabilitiesJson: JSON.stringify(who.capabilities ?? []),
+    catalogEnabled: env.SEARCH_CATALOG === "true",
+  });
+  if (requestedAddons.some(c => !allowedOAuthAddons(env).includes(c) || !keyCaps.has(c))) {
+    return error(403, "สิทธิ์เสริม (Add-on) ที่เลือกไม่ได้ถูกเปิดให้คีย์นี้ — กรุณาเอาติ๊กออกหรือเพิ่ม Add-on ให้คีย์ที่หน้า /connect/keys/ ก่อนแล้วลองใหม่");
+  }
+  const grantCaps = [...new Set([...oauthGrantCapabilities(requestedPerm), ...requestedAddons])].filter(c => keyCaps.has(c));
+  if (!grantCaps.length) return error(403, "คีย์นี้ไม่มีสิทธิ์ที่สามารถอนุญาตผ่าน OAuth ได้");
   const grant = await auth.completeAuthorization({
     request: a,
     userId: await sha256Base64Url(JSON.stringify([who.actor, key])),
@@ -237,9 +277,7 @@ const provider = new OAuthProvider({
       const forward = new Request(id.url, req);
       forward.headers.delete("Cookie");
       for (const [k, v] of id.headers) forward.headers.set(k, v);
-      const grantCaps = Array.isArray(ctx.props.grantCaps)
-        ? ctx.props.grantCaps
-        : oauthGrantCapabilities(ctx.props.permission);
+      const grantCaps = effectiveGrantCaps(ctx.props, env);
       forward.headers.set("X-Sarn-OAuth-Grant-Caps", grantCaps.join(","));
       return worker.fetch(forward, env, ctx);
     },
@@ -298,7 +336,7 @@ const router = {
 
 // Apply to API responses, redirects and errors without replacing the consent
 // form's Origin policy or combining multiple Set-Cookie fields.
-export default {
+return {
   async fetch(req, env, ctx) {
     const url = new URL(req.url);
     const production = url.hostname === new URL(issuer).hostname;
@@ -353,4 +391,21 @@ export default {
       await worker.scheduled(event, env, ctx);
     }
   },
+};
+
+}
+const handlers = new Map();
+function handlerFor(env) {
+  const issuer = env.OAUTH_ISSUER || defaultIssuer;
+  const u = new URL(issuer);
+  if (u.protocol !== "https:" || u.origin !== issuer) throw new Error("OAUTH_ISSUER must be an HTTPS origin");
+  if (!handlers.has(issuer)) handlers.set(issuer, createOAuthHandler(issuer));
+  return handlers.get(issuer);
+}
+export default {
+  async fetch(req, env, ctx) {
+    try { return await handlerFor(env).fetch(req, env, ctx); }
+    catch { return new Response("Invalid OAuth issuer configuration", { status: 503 }); }
+  },
+  async scheduled(event, env, ctx) { return handlerFor(env).scheduled(event, env, ctx); },
 };

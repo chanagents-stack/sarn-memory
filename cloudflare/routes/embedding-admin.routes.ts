@@ -8,7 +8,13 @@
 import type { Env, SessionPayload } from "../types";
 import { BodyTooLarge, readBoundedJson } from "../middleware/body";
 import { hmacSign, timingSafeEqual } from "../security/crypto-totp";
-import { nineRouterKey, saveNineRouterKey } from "../security/embedding-credential";
+import {
+  clearNineRouterCfAccess,
+  nineRouterCfAccess,
+  nineRouterKey,
+  saveNineRouterCfAccess,
+  saveNineRouterKey,
+} from "../security/embedding-credential";
 import { isHumanAdmin } from "../policy/rbac";
 import {
   MAX_VECTORIZE_DIMENSIONS,
@@ -61,9 +67,11 @@ export async function handleEmbeddingAdmin(
       "SELECT * FROM embedding_profiles WHERE profile_id = 'default'",
     ).first<EmbeddingProfileRecord>();
     let credentialConfigured = false;
+    let cfAccessConfigured = false;
     let credentialError = false;
     try {
       credentialConfigured = Boolean(approvedBaseUrl && await nineRouterKey(env, approvedBaseUrl));
+      cfAccessConfigured = Boolean(approvedBaseUrl && await nineRouterCfAccess(env, approvedBaseUrl));
     } catch {
       credentialError = true;
     }
@@ -76,6 +84,7 @@ export async function handleEmbeddingAdmin(
             enabled: Boolean(profile.enabled),
             auto_index: Boolean(profile.auto_index),
             credential_configured: credentialConfigured,
+            cf_access_configured: cfAccessConfigured,
             generation: buildGenerationId(
               profile.provider,
               profile.model_id,
@@ -85,6 +94,7 @@ export async function handleEmbeddingAdmin(
           }
         : null,
       credential_configured: credentialConfigured,
+      cf_access_configured: cfAccessConfigured,
       approved_base_url: approvedBaseUrl,
       workers_ai_bound: Boolean(env.AI),
       vectorize_bound: Boolean(env.WIKI_VECTORIZE),
@@ -118,11 +128,51 @@ export async function handleEmbeddingAdmin(
     if (!approvedBaseUrl?.startsWith("https:") || !env.NINEROUTER_CREDENTIAL_MASTER) {
       return reply({ error: "credential_store_unavailable" }, 503);
     }
-    if (Object.keys(body).length !== 1 || typeof body.api_key !== "string" || !/^[!-~]{1,4096}$/.test(body.api_key)) {
+    const allowedFields = new Set([
+      "api_key",
+      "cf_access_client_id",
+      "cf_access_client_secret",
+      "clear_cf_access",
+    ]);
+    const keys = Object.keys(body);
+    if (keys.length === 0 || keys.some((k) => !allowedFields.has(k))) {
+      return reply({ error: "invalid_credential_input" }, 400);
+    }
+    const hasApiKey = body.api_key !== undefined;
+    const hasCfId = body.cf_access_client_id !== undefined;
+    const hasCfSecret = body.cf_access_client_secret !== undefined;
+    const clearCf = body.clear_cf_access === true;
+
+    if (hasApiKey && (typeof body.api_key !== "string" || !/^[!-~]{1,4096}$/.test(body.api_key))) {
+      return reply({ error: "invalid_credential_input" }, 400);
+    }
+    if (hasCfId !== hasCfSecret) {
+      return reply({ error: "invalid_cf_access_input" }, 400);
+    }
+    if (
+      hasCfId &&
+      (typeof body.cf_access_client_id !== "string" ||
+        typeof body.cf_access_client_secret !== "string" ||
+        !/^[!-~]{1,512}$/.test(body.cf_access_client_id) ||
+        !/^[!-~]{1,4096}$/.test(body.cf_access_client_secret))
+    ) {
+      return reply({ error: "invalid_cf_access_input" }, 400);
+    }
+    if (!hasApiKey && !hasCfId && !clearCf) {
       return reply({ error: "invalid_credential_input" }, 400);
     }
     try {
-      await saveNineRouterKey(env, approvedBaseUrl, body.api_key);
+      if (hasApiKey) {
+        await saveNineRouterKey(env, approvedBaseUrl, String(body.api_key));
+      }
+      if (clearCf) {
+        await clearNineRouterCfAccess(env);
+      } else if (hasCfId) {
+        await saveNineRouterCfAccess(env, approvedBaseUrl, {
+          clientId: String(body.cf_access_client_id),
+          clientSecret: String(body.cf_access_client_secret),
+        });
+      }
       return reply({ ok: true });
     } catch {
       return reply({ error: "credential_store_unavailable" }, 503);
@@ -229,9 +279,12 @@ export async function handleEmbeddingAdmin(
         }
         const apiKey = await nineRouterKey(env, baseUrl);
         if (!apiKey) return reply({ error: "credential_missing" }, 400);
+        const cfAccess = await nineRouterCfAccess(env, baseUrl).catch(() => undefined);
         const adapter = new NineRouterEmbeddingProvider({
           baseUrl,
           apiKey,
+          cfAccessClientId: cfAccess?.clientId,
+          cfAccessClientSecret: cfAccess?.clientSecret,
           model: profile.model_id,
           dimensions: profile.expected_dimensions,
           upstreamIdentity: profile.upstream_identity,
@@ -244,9 +297,22 @@ export async function handleEmbeddingAdmin(
       const adapter = new WorkersAiEmbeddingProvider(env.AI, profile.model_id, profile.expected_dimensions);
       return reply(await runSyntheticEmbeddingTest(adapter));
     } catch (err) {
+      if (err instanceof Error && err.name === "AbortError") {
+        return reply({ ok: false, error: "provider_timeout" }, 502);
+      }
+      if (err instanceof SyntaxError) {
+        return reply({ ok: false, error: "invalid_embedding_response" }, 502);
+      }
       const code = err instanceof Error ? err.message : "";
-      const known = /^(?:provider_http_[1-5][0-9]{2}|invalid_embedding_response|invalid_embedding_index|embedding_dimension_mismatch|embedding_cardinality_mismatch|embedding_non_finite_value|embedding_dimensions_unsupported)$/.test(code);
-      return reply({ ok: false, error: known ? code : "provider_test_failed" }, 502);
+      if (/redirect/i.test(code)) {
+        return reply({ ok: false, error: "provider_redirect_blocked" }, 502);
+      }
+      const known = /^(?:provider_http_[1-5][0-9]{2}|invalid_embedding_response|invalid_embedding_index|invalid_model_list|embedding_dimension_mismatch|embedding_cardinality_mismatch|embedding_non_finite_value|embedding_dimensions_unsupported)$/.test(code);
+      if (known) return reply({ ok: false, error: code }, 502);
+      if (err instanceof TypeError) {
+        return reply({ ok: false, error: "provider_unreachable" }, 502);
+      }
+      return reply({ ok: false, error: "provider_test_failed" }, 502);
     }
   }
 

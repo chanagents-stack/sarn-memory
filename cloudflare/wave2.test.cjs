@@ -37,14 +37,18 @@ test("M3: 9Router adapter validates SSRF URLs, ordering, dimensions, NaN, and sy
   assert.equal(validateApprovedBaseUrl("http://router.example/v1"), null);
   assert.equal(validateApprovedBaseUrl("https://router.example/v1/"), "https://router.example/v1");
 
-  // Mock 9Router returning out-of-order data[].index
+  // Mock 9Router returning out-of-order data[].index and verifying CF Access headers + dimensions
   const mockFetch = async (url, init) => {
     assert.equal(init.redirect, "error");
-    assert.equal(new Headers(init.headers).get("authorization"), "Bearer fixture-key");
+    const hdrs = new Headers(init.headers);
+    assert.equal(hdrs.get("authorization"), "Bearer fixture-key");
+    assert.equal(hdrs.get("CF-Access-Client-Id"), "cf-client-id-test");
+    assert.equal(hdrs.get("CF-Access-Client-Secret"), "cf-client-secret-test");
     if (String(url).endsWith("/models/embedding")) {
       return new Response(JSON.stringify({ data: [{ id: "bge-m3", dimensions: 4, owned_by: "9router" }] }), { status: 200 });
     }
     const req = JSON.parse(init.body);
+    assert.equal(req.dimensions, 4);
     return new Response(
       JSON.stringify({
         data: [
@@ -60,6 +64,8 @@ test("M3: 9Router adapter validates SSRF URLs, ordering, dimensions, NaN, and sy
   const provider = new NineRouterEmbeddingProvider({
     baseUrl: "https://router.example/v1",
     apiKey: "fixture-key",
+    cfAccessClientId: "cf-client-id-test",
+    cfAccessClientSecret: "cf-client-secret-test",
     model: "bge-m3",
     dimensions: 4,
     fetchImpl: mockFetch,

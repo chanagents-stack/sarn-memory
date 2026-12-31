@@ -12,7 +12,7 @@
  * - Connectivity tests use ONLY harmless synthetic inputs, never real Wiki text.
  */
 
-import { nineRouterKey } from "../security/embedding-credential";
+import { nineRouterCfAccess, nineRouterKey } from "../security/embedding-credential";
 import type { Env } from "../types";
 import { CHUNKER_VERSION } from "./markdown";
 
@@ -110,11 +110,15 @@ export class NineRouterEmbeddingProvider implements EmbeddingProvider {
   readonly generation: string;
   private readonly baseUrl: string;
   private readonly apiKey: string | undefined;
+  private readonly cfAccessClientId: string | undefined;
+  private readonly cfAccessClientSecret: string | undefined;
   private readonly fetchImpl: typeof fetch;
 
   constructor(options: {
     baseUrl: string;
     apiKey?: string;
+    cfAccessClientId?: string;
+    cfAccessClientSecret?: string;
     model: string;
     dimensions: number;
     upstreamIdentity?: string | null;
@@ -127,6 +131,8 @@ export class NineRouterEmbeddingProvider implements EmbeddingProvider {
     }
     this.baseUrl = validated;
     this.apiKey = options.apiKey;
+    this.cfAccessClientId = options.cfAccessClientId;
+    this.cfAccessClientSecret = options.cfAccessClientSecret;
     this.model = options.model;
     this.dimensions = options.dimensions;
     this.generation = buildGenerationId("9router", options.model, options.dimensions, options.upstreamIdentity);
@@ -142,6 +148,10 @@ export class NineRouterEmbeddingProvider implements EmbeddingProvider {
       accept: "application/json",
     };
     if (this.apiKey) h.authorization = `Bearer ${this.apiKey}`;
+    if (this.cfAccessClientId && this.cfAccessClientSecret) {
+      h["CF-Access-Client-Id"] = this.cfAccessClientId;
+      h["CF-Access-Client-Secret"] = this.cfAccessClientSecret;
+    }
     return h;
   }
 
@@ -185,6 +195,7 @@ export class NineRouterEmbeddingProvider implements EmbeddingProvider {
         body: JSON.stringify({
           model: this.model,
           input: texts,
+          dimensions: this.dimensions,
           encoding_format: "float",
         }),
       });
@@ -257,9 +268,12 @@ export async function resolveActiveEmbeddingProvider(
           if (!approved?.startsWith("https:") || stored !== approved) return null;
           const apiKey = await nineRouterKey(env, approved);
           if (!apiKey) return null;
+          const cfAccess = await nineRouterCfAccess(env, approved).catch(() => undefined);
           return new NineRouterEmbeddingProvider({
             baseUrl: approved,
             apiKey,
+            cfAccessClientId: cfAccess?.clientId,
+            cfAccessClientSecret: cfAccess?.clientSecret,
             model: profile.model_id,
             dimensions: profile.expected_dimensions,
             upstreamIdentity: profile.upstream_identity,

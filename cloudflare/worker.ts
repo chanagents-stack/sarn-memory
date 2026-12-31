@@ -588,6 +588,17 @@ function requiredString(args: Record<string, unknown>, key: string): string | nu
   return typeof value === "string" ? value : null;
 }
 
+function parseOAuthGrantCaps(request: Request): Set<Capability> | null {
+  const raw = request.headers.get("X-Sarn-OAuth-Grant-Caps");
+  if (raw === null) return null;
+  const set = new Set<Capability>();
+  for (const part of raw.split(",")) {
+    const trimmed = part.trim();
+    if (isKnownCapability(trimmed)) set.add(trimmed);
+  }
+  return set;
+}
+
 async function callMcpTool(
   request: Request,
   env: Env,
@@ -595,6 +606,15 @@ async function callMcpTool(
   name: string,
   args: Record<string, unknown>,
 ): Promise<unknown> {
+  // Listing is not authorization: recheck every invocation (including batches).
+  const auth = await authenticateRequest(request, env);
+  if (!auth.ok) {
+    return { isError: true, content: [{ type: "text", text: JSON.stringify({ error: auth.error, ...(auth.status === 429 ? { retry_after: "60" } : {}) }) }] };
+  }
+  if (auth.role !== "agent" || !auth.scope ||
+      !isToolAllowedForPrincipal(env, resolvePrincipal(env, auth, parseOAuthGrantCaps(request)), name)) {
+    return { isError: true, content: [{ type: "text", text: JSON.stringify({ error: "scope_forbidden" }) }] };
+  }
   if ((name === "wiki_read" || name === "wiki_write") && typeof args.path === "string" &&
       args.path.split("/").some(part => !PATH_SEGMENT_RE.test(part) || part === "." || part === "..")) {
     return { isError:true, content:[{type:"text",text:JSON.stringify({error:"invalid_path"})}] };
@@ -873,16 +893,6 @@ async function handleMcp(
     return mcpJson(request, env, rpcError(null, -32700, "Parse error"), 400);
   }
 
-function parseOAuthGrantCaps(request: Request): Set<Capability> | null {
-  const raw = request.headers.get("X-Sarn-OAuth-Grant-Caps");
-  if (!raw) return null;
-  const set = new Set<Capability>();
-  for (const part of raw.split(",")) {
-    const trimmed = part.trim();
-    if (isKnownCapability(trimmed)) set.add(trimmed);
-  }
-  return set;
-}
 
   const messages = Array.isArray(payload) ? payload : [payload];
   const listing = messages.find((message) => isRecord(message) && message.method === "tools/list");
@@ -1056,33 +1066,45 @@ async function dispatchApi(request: Request, env: Env, url: URL, ctx: RateContex
   }
   if (env.ACTOR_MODE) audit.actorId = (await sha256Base64Url(auth.role + ":" + auth.actor)).slice(0,20);
   if (auth.role === "agent" && !auth.scope) return apiJson(request, env, { error: "scope_forbidden" }, 403);
-  const oauthGrantCaps = request.headers.get("X-Sarn-OAuth-Grant-Caps")
-    ? new Set<Capability>(
-        request.headers
-          .get("X-Sarn-OAuth-Grant-Caps")!
-          .split(",")
-          .map((s) => s.trim())
-          .filter(isKnownCapability),
-      )
-    : null;
+  const oauthGrantCaps = parseOAuthGrantCaps(request);
   const principal = resolvePrincipal(env, auth, oauthGrantCaps);
   const isWikiSearchPost = url.pathname === "/api/wiki/search" && request.method === "POST";
-  const isWikiSubActionPost =
-    request.method === "POST" &&
-    (url.pathname.startsWith("/api/wiki/index/") ||
-      url.pathname.startsWith("/api/wiki/structure/") ||
-      url.pathname.startsWith("/api/wiki/history/") ||
-      url.pathname.startsWith("/api/wiki/trash/"));
   if (auth.scope) {
     const wiki = url.pathname.startsWith("/api/wiki/");
-    const permitted =
-      url.pathname === "/api/memory/ingest" && request.method === "POST"
-        ? hasCapability(principal, "memory.ingest")
-        : wiki &&
+    // Apply the same capability/flag policy during REST dispatch, not only MCP listing.
+    // This also closes any gap if a key is downgraded immediately before dispatch.
+    const scopedRoutes: Record<string, string> = {
+      "POST /api/agents/register": "agent_register",
+      "POST /api/agents/send": "agent_send",
+      "GET /api/agents/inbox": "agent_inbox",
+      "POST /api/memory/ingest": "memory_ingest",
+      "GET /api/wiki/list": "wiki_list",
+      "POST /api/wiki/search": "wiki_search",
+      "GET /api/wiki/search": "wiki_search",
+      "GET /api/wiki/index/status": "wiki_index_status",
+      "GET /api/wiki/related": "wiki_related",
+      "POST /api/wiki/index/reindex": "wiki_reindex",
+      "GET /api/wiki/index/job": "wiki_index_job",
+      "POST /api/wiki/index/cancel": "wiki_index_cancel",
+      "POST /api/wiki/structure/mkdir": "wiki_mkdir",
+      "POST /api/wiki/structure/rename": "wiki_rename",
+      "POST /api/wiki/structure/move": "wiki_move",
+      "POST /api/wiki/structure/folder-move": "wiki_folder_move",
+      "GET /api/wiki/history/list": "wiki_history",
+      "GET /api/wiki/history/version": "wiki_version_read",
+      "GET /api/wiki/history/diff": "wiki_diff",
+      "POST /api/wiki/history/restore": "wiki_restore",
+      "GET /api/wiki/activity": "wiki_activity",
+      "POST /api/wiki/trash/move": "wiki_trash",
+      "GET /api/wiki/trash/list": "wiki_trash_list",
+      "POST /api/wiki/trash/restore": "wiki_trash_restore",
+    };
+    const scopedTool = scopedRoutes[request.method + " " + url.pathname];
+    const permitted = scopedTool
+      ? isToolAllowedForPrincipal(env, principal, scopedTool)
+      : wiki &&
           ((request.method === "GET" && hasCapability(principal, "document.read")) ||
-            (isWikiSearchPost && hasCapability(principal, "document.discover")) ||
-            (request.method === "PUT" && hasCapability(principal, "document.write")) ||
-            isWikiSubActionPost);
+            (request.method === "PUT" && hasCapability(principal, "document.write")));
     if (!permitted) return apiJson(request, env, { error: "scope_forbidden" }, 403);
   }
   const operation = (request.method === "GET" || isWikiSearchPost) ? "read" : "write";

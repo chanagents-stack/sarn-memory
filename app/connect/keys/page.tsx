@@ -18,6 +18,9 @@ const addonOptions = [
   { id: "history.read", label: "history.read (อ่านประวัติเวอร์ชัน)" },
   { id: "activity.read", label: "activity.read (อ่านไทม์ไลน์กิจกรรม)" },
   { id: "memory.ingest", label: "memory.ingest (นำเข้าไฟล์ต้นทาง)" },
+  { id: "agent.register", label: "agent.register (ลงทะเบียน Agent ของตนเอง)" },
+  { id: "agent.send", label: "agent.send (ส่งงานระหว่าง Agent)" },
+  { id: "agent.inbox", label: "agent.inbox (อ่าน Inbox ของตนเองและ Broadcast)" },
 ];
 
 type RecordKey = {
@@ -57,6 +60,20 @@ const labels: Record<Action, string> = {
   revoke: "เพิกถอนคีย์",
   reveal: "เก็บคีย์ไว้ตอนนี้",
 };
+const keyErrorMessages: Record<string, string> = {
+  invalid_request: "ข้อมูลไม่ครบถ้วน กรุณาตรวจสอบชื่อ Agent และระดับสิทธิ์อีกครั้ง",
+  invalid_id: "รหัสคีย์ไม่ถูกต้อง กรุณาปิดหน้าต่างแล้วโหลดรายการใหม่",
+  invalid_days: "อายุคีย์ต้องเป็น 7, 30 หรือ 90 วันเท่านั้น",
+  invalid_role_preset: "ระดับสิทธิ์ที่เลือกไม่ถูกต้อง (Agent Key ใช้ได้เฉพาะ L1–L4 หรือ Ingest)",
+  invalid_addons: "สิทธิ์เสริม (Add-ons) ที่เลือกไม่ถูกต้อง",
+  invalid_allowed_prefixes: "ชื่อโฟลเดอร์ไม่ถูกต้อง (ใช้ตัวอักษรอังกฤษ ตัวเลข ขีด หรือทับ เช่น notes/ และห้ามระบุโฟลเดอร์ระบบ)",
+  key_changed: "สถานะคีย์เปลี่ยนไปแล้ว (อาจถูกเพิกถอนหรือหมดอายุ) ปิดหน้าต่างเพื่อโหลดรายการใหม่",
+  migration_required: "ฐานข้อมูลคีย์ยังเป็นเวอร์ชันเก่า กรุณารัน migration 0001 ก่อนปรับระดับเป็น L1–L4",
+  database_unavailable: "เชื่อมต่อฐานข้อมูลคีย์ไม่ได้ชั่วคราว กรุณาลองใหม่ในอีกสักครู่",
+  rate_limited: "ทำรายการถี่เกินไป กรุณารอสักครู่แล้วลองใหม่",
+  origin_forbidden: "คำขอไม่ผ่านการตรวจสอบความปลอดภัย (CSRF/Origin) กรุณารีเฟรชหน้าเว็บแล้วลองใหม่",
+};
+
 const date = (t: number) => new Date(t).toLocaleString("th-TH", { dateStyle: "short", timeStyle: "short" });
 
 function safeStringList(raw?: string | null): string[] {
@@ -212,8 +229,14 @@ function KeyManager() {
       }
       if (res.status === 401 || res.status === 403) { dialog.current?.close(); sessionChanged(); return; }
       if (!res.ok) {
-        setNotice(res.status === 409 ? "สถานะคีย์เปลี่ยนไปแล้วหรือต้องรัน DB migration ก่อน ปิดหน้าต่างเพื่อโหลดใหม่" :
-          res.status === 400 ? "ตรวจสอบชื่อ Agent, ระดับสิทธิ์ และชื่อโฟลเดอร์อีกครั้ง" : "ดำเนินการไม่สำเร็จ ปิดหน้าต่างเพื่อตรวจสอบสถานะ");
+        const errBody = await res.json().catch(() => ({} as { error?: string }));
+        const code = typeof errBody?.error === "string" ? errBody.error : "";
+        setNotice(
+          keyErrorMessages[code] ||
+          (res.status === 409 ? "สถานะคีย์เปลี่ยนไปแล้ว ปิดหน้าต่างเพื่อโหลดใหม่" :
+          res.status === 400 ? "ตรวจสอบชื่อ Agent, ระดับสิทธิ์ และชื่อโฟลเดอร์อีกครั้ง" :
+          `ดำเนินการไม่สำเร็จ${code ? ` (${code})` : ""} ปิดหน้าต่างเพื่อตรวจสอบสถานะ`),
+        );
         return;
       }
       if (action === "revoke" || action === "update") { dialog.current?.close(); return; }

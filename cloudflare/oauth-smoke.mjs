@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
-const base='https://sarn-memory.chan-agents.workers.dev';
+const base=process.env.SARN_SMOKE_ORIGIN || 'https://sarn-memory.chan-agents.workers.dev';
+const origin=new URL(base);
+assert.equal(origin.protocol,'https:');
+assert.equal(origin.origin,base);
 const resource=base+'/oauth/mcp';
 const request=async(url,opts={})=>fetch(url,{redirect:'error',signal:AbortSignal.timeout(15000),...opts});
 const doc=async path=>{const r=await request(base+path);assert.equal(r.status,200,path);return r.json()};

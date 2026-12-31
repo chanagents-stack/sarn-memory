@@ -1,0 +1,34 @@
+{
+  // Template only. Create isolated resources and replace all placeholders.
+  "name": "sarn-memory-staging",
+  "main": "cloudflare/oauth.mjs",
+  "compatibility_date": "2025-05-01",
+  "preview_urls": false,
+  "workers_dev": true,
+  "assets": { "directory": "./out", "run_worker_first": true, "binding": "ASSETS" },
+  "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "REPLACE_WITH_STAGING_KV_ID" }],
+  "d1_databases": [
+    { "binding": "KEY_DB", "database_name": "sarn-agent-keys-staging", "database_id": "REPLACE_WITH_STAGING_KEYS_DB_ID" },
+    { "binding": "SEARCH_DB", "database_name": "sarn-search-catalog-staging", "database_id": "REPLACE_WITH_STAGING_CATALOG_DB_ID" }
+  ],
+  "r2_buckets": [{ "binding": "WIKI_BUCKET", "bucket_name": "sarn-memory-wiki-staging" }],
+  "ratelimits": [
+    { "name": "ACTOR_READ", "namespace_id": "8324106", "simple": { "limit": 120, "period": 60 } },
+    { "name": "ACTOR_WRITE", "namespace_id": "8324107", "simple": { "limit": 20, "period": 60 } },
+    { "name": "BURST_LIMITER", "namespace_id": "8324104", "simple": { "limit": 100, "period": 10 } },
+    { "name": "WRITE_LIMITER", "namespace_id": "8324105", "simple": { "limit": 30, "period": 10 } },
+    { "name": "RATE_OBSERVER", "namespace_id": "8324101", "simple": { "limit": 240, "period": 60 } },
+    { "name": "AUTH_RATE_LIMITER", "namespace_id": "8324102", "simple": { "limit": 30, "period": 60 } },
+    { "name": "BURST_OBSERVER", "namespace_id": "8324103", "simple": { "limit": 100, "period": 10 } }
+  ],
+  "vars": {
+    "OAUTH_ISSUER": "https://REPLACE_WITH_STAGING_WORKER.workers.dev",
+    "AUTH_MODE": "dual-auth", "WIKI_PREFIX": "wiki/",
+    "RATE_MODE": "auth", "ACTOR_MODE": "enforce", "BURST_MODE": "enforce",
+    "SEARCH_CATALOG": "true", "AUTO_INDEX": "true", "SEARCH_VECTOR": "false",
+    "RBAC_V2": "true", "STRUCTURE_TOOLS": "true", "HISTORY_TOOLS": "true", "TRASH_TOOLS": "true",
+    "A2A_TOOLS": "true", "OAUTH_ALLOW_EDIT": "true", "OAUTH_ALLOW_STRUCTURE": "true",
+    "OAUTH_ALLOW_MAINTAINER": "true", "OAUTH_ALLOW_ADDONS": "true"
+  },
+  "observability": { "redact_query_string": true, "logs": { "enabled": true, "head_sampling_rate": 1, "invocation_logs": false, "persist": true } }
+}

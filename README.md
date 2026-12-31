@@ -40,6 +40,8 @@ pnpm deploy:cf    # wrangler deploy (ต้องล็อกอิน Cloudflar
 
 ## MCP Streamable HTTP
 
+[คู่มืออัปเดต SARN Memory Web และทดสอบ Dot Cloud](cloudflare/MCP-PLUGIN-UPDATE.md)
+
 ### ChatGPT Plugin 1.2.0 (read-only candidate)
 
 ใช้แพ็กเกจใน `plugins/sarn-memory/` กับ `https://sarn-memory.chan-agents.workers.dev/oauth/mcp` ผ่าน OAuth และ DCR โดยใช้ PKCE S256 เฉพาะ callback ของ ChatGPT เมื่อเลือก Connect ให้ตรวจโดเมน SARN แล้วกรอกคีย์เฉพาะ Agent ในหน้าอนุญาต ใช้เฉพาะ managed key สิทธิ์ read ที่แยกให้ ChatGPT ห้ามส่งคีย์ในแชตหรือใส่ไว้ใน ZIP

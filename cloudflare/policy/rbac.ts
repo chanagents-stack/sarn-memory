@@ -23,13 +23,19 @@ export type Capability =
   | "trash.read"
   | "trash.restore"
   | "index.manage"
-  | "memory.ingest";
+  | "memory.ingest"
+  | "agent.register"
+  | "agent.send"
+  | "agent.inbox";
 
 export const ADDON_CAPABILITIES: readonly Capability[] = [
   "memory.ingest",
   "index.manage",
   "history.read",
   "activity.read",
+  "agent.register",
+  "agent.send",
+  "agent.inbox",
 ] as const;
 
 export const PRESET_CAPABILITIES: Record<RolePreset, readonly Capability[]> = {
@@ -124,6 +130,9 @@ const ALL_CAPABILITIES = new Set<string>([
   "trash.restore",
   "index.manage",
   "memory.ingest",
+  "agent.register",
+  "agent.send",
+  "agent.inbox",
 ]);
 
 export function isKnownCapability(value: string): value is Capability {
@@ -260,6 +269,7 @@ export function isToolAllowedForPrincipal(
 
   switch (toolName) {
     case "wiki_index":
+      return principal.allowedPrefixes.length === 0 && hasCapability(principal, "document.read");
     case "wiki_read":
       return hasCapability(principal, "document.read");
     case "wiki_list":
@@ -298,7 +308,13 @@ export function isToolAllowedForPrincipal(
     case "wiki_trash_restore":
       return trash && hasCapability(principal, "trash.restore") && hasCapability(principal, "document.write");
     case "memory_ingest":
-      return hasCapability(principal, "memory.ingest");
+      return principal.allowedPrefixes.length === 0 && hasCapability(principal, "memory.ingest");
+    case "agent_register":
+      return env.A2A_TOOLS === "true" && principal.allowedPrefixes.length === 0 && hasCapability(principal, "agent.register");
+    case "agent_send":
+      return env.A2A_TOOLS === "true" && principal.allowedPrefixes.length === 0 && hasCapability(principal, "agent.send");
+    case "agent_inbox":
+      return env.A2A_TOOLS === "true" && principal.allowedPrefixes.length === 0 && hasCapability(principal, "agent.inbox");
     default:
       return false;
   }

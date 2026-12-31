@@ -39,6 +39,21 @@
     "NINEROUTER_BASE_URL": "https://9router.245695.xyz/v1",
     "AUTH_MODE": "dual-auth",
     "TOTP_ACCOUNT_EMAIL": "chan.agents@gmail.com",
-    "ALLOWED_EMAILS": "chan.agents@gmail.com"
+    "ALLOWED_EMAILS": "chan.agents@gmail.com",
+    "SEARCH_CATALOG": "true",
+    "AUTO_INDEX": "true",
+    "SEARCH_VECTOR": "false",
+    "RBAC_V2": "true",
+    "STRUCTURE_TOOLS": "true",
+    "HISTORY_TOOLS": "true",
+    "TRASH_TOOLS": "true",
+    "A2A_TOOLS": "true",
+    "OAUTH_ALLOW_EDIT": "true",
+    "OAUTH_ALLOW_STRUCTURE": "true",
+    "OAUTH_ALLOW_MAINTAINER": "true",
+    "OAUTH_ALLOW_ADDONS": "true"
+  },
+  "triggers": {
+    "crons": ["*/15 * * * *"]
   }
 }

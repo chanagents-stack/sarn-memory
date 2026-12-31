@@ -15,6 +15,7 @@ type Settings = {
   profile: Profile | null;
   approved_base_url: string | null;
   credential_configured: boolean;
+  cf_access_configured?: boolean;
   credential_store_ready: boolean;
   credential_error: boolean;
   workers_ai_bound: boolean;
@@ -26,20 +27,50 @@ type TestResult = {
   model: string; dimensions: number; latency_ms: number; consistency_cosine: number;
 };
 const messages: Record<string, string> = {
-  search_db_not_bound: "ยังไม่ได้ผูก SEARCH_DB กับ Worker กรุณาตรวจการตั้งค่า Cloudflare",
-  admin_required: "หน้านี้เปิดให้ผู้ดูแลระบบเท่านั้น",
-  login_required: "กรุณาเข้าสู่ระบบก่อนจัดการโมเดล",
-  step_up_required: "กรุณายืนยันด้วยรหัส 2FA อีกครั้ง",
-  invalid_credential_input: "กรุณากรอกคีย์ 9Router ให้ครบ",
-  credential_store_unavailable: "ระบบจัดเก็บคีย์เข้ารหัสยังไม่พร้อม กรุณาตรวจ Worker Secret และ D1",
-  credential_missing: "ยังไม่ได้ตั้ง NINEROUTER_EMBEDDING_KEY ใน Worker Secrets",
-  base_url_not_approved: "URL ในโปรไฟล์ไม่ตรงกับ NINEROUTER_BASE_URL ที่กำหนดบน Worker",
-  workers_ai_not_bound: "ยังไม่ได้ผูก Workers AI กับ Worker",
-  profile_not_configured: "กรุณาบันทึกโปรไฟล์ก่อนทดสอบ",
-  embedding_dimension_mismatch: "จำนวนมิติจากผู้ให้บริการไม่ตรงกับค่าที่ตั้งไว้",
-  provider_http_401: "ผู้ให้บริการปฏิเสธ API key ตรวจคีย์ใน Worker Secrets",
-  provider_http_403: "ผู้ให้บริการปฏิเสธสิทธิ์เรียกโมเดล",
+  search_db_not_bound: "ยังไม่ได้ผูกฐานข้อมูล SEARCH_DB กับ Worker กรุณาตรวจการตั้งค่า Cloudflare",
+  admin_required: "หน้านี้เปิดให้เฉพาะผู้ดูแลระบบเท่านั้น",
+  login_required: "เซสชันหมดอายุหรือยังไม่ได้เข้าสู่ระบบ กรุณาเข้าสู่ระบบใหม่",
+  reauthenticate: "กรุณายืนยันตัวตนด้วย Google + 2FA ใหม่อีกครั้ง",
+  step_up_required: "สิทธิ์ยืนยัน 2FA หมดอายุแล้ว กรุณากรอกรหัส 6 หลักจากแอปยืนยันตัวตนอีกครั้ง",
+  origin_forbidden: "คำขอไม่ผ่านการตรวจสอบความปลอดภัย (CSRF/Origin) กรุณารีเฟรชหน้าเว็บแล้วลองใหม่",
+  rate_limited: "ทำรายการถี่เกินไป กรุณารอประมาณ 1 นาทีแล้วลองใหม่",
+  invalid_credential_input: "กรุณากรอก 9Router API Key ให้ถูกต้อง (ห้ามเว้นว่างหรือมีช่องว่าง)",
+  invalid_cf_access_input: "กรุณากรอกทั้ง CF-Access-Client-Id และ CF-Access-Client-Secret ให้ครบทั้งสองช่อง",
+  credential_store_unavailable: "ระบบจัดเก็บคีย์เข้ารหัสยังไม่พร้อม กรุณาตรวจ NINEROUTER_CREDENTIAL_MASTER ใน Worker Secrets และ SEARCH_DB",
+  credential_missing: "ยังไม่ได้บันทึก 9Router API Key กรุณาบันทึกคีย์ด้านล่างก่อนเปิดใช้งานหรือทดสอบ",
+  base_url_not_approved: "URL ที่กรอกไม่ตรงกับ NINEROUTER_BASE_URL ที่อนุญาตไว้บน Worker",
+  invalid_base_url: "รูปแบบ URL ไม่ถูกต้อง ต้องขึ้นต้นด้วย https:// และไม่ชี้ไปยัง IP ภายใน",
+  invalid_model_id: "กรุณาระบุชื่อ Model ID ให้ถูกต้อง",
+  invalid_dimensions: "จำนวนมิติต้องเป็นเลขจำนวนเต็มระหว่าง 1 ถึง 1536 (ตามข้อจำกัดของ Vectorize)",
+  workers_ai_not_bound: "ยังไม่ได้ผูก Cloudflare Workers AI (env.AI) กับ Worker",
+  profile_not_configured: "ยังไม่มีโปรไฟล์ที่บันทึกไว้ กรุณากด 'บันทึกโปรไฟล์' ก่อนทดสอบ",
+  embedding_dimension_mismatch: "จำนวนมิติที่ผู้ให้บริการส่งกลับมาไม่ตรงกับ 'จำนวนมิติ' ที่ตั้งไว้ กรุณาตรวจค่ามิติของโมเดล",
+  embedding_cardinality_mismatch: "จำนวนเวกเตอร์ที่ได้รับไม่ตรงกับจำนวนข้อความทดสอบ",
+  embedding_non_finite_value: "ผู้ให้บริการส่งค่าเวกเตอร์ไม่สมบูรณ์ (พบค่า NaN หรือ Infinity)",
+  embedding_dimensions_unsupported: "จำนวนมิติเกินขีดจำกัดที่ Vectorize รองรับ (สูงสุด 1536 มิติ)",
+  invalid_embedding_response: "คำตอบจาก 9Router ไม่ใช่รูปแบบ OpenAI Embeddings JSON ที่ถูกต้อง (ตรวจ URL ว่าลงท้ายด้วย /v1 และเลือกโมเดล Embedding จริง)",
+  invalid_embedding_index: "ลำดับ index ในคำตอบของ 9Router ไม่ถูกต้อง",
+  provider_redirect_blocked: "ปลายทาง 9Router ส่ง Redirect กลับมา (มักเกิดจากติด Cloudflare Access) — กรุณาใส่ CF-Access-Client-Id และ CF-Access-Client-Secret ด้านล่างแล้วลองทดสอบใหม่",
+  provider_timeout: "เชื่อมต่อ 9Router เกินเวลาที่กำหนด (15 วินาที) กรุณาตรวจว่าเซิร์ฟเวอร์ปลายทางทำงานอยู่และตอบกลับได้",
+  provider_unreachable: "Worker เชื่อมต่อไปยัง 9Router ไม่สำเร็จ กรุณาตรวจชื่อโดเมน, SSL/TLS, หรือ Cloudflare Tunnel",
+  provider_http_400: "9Router ปฏิเสธคำขอ (HTTP 400) กรุณาตรวจชื่อ Model ID หรือพารามิเตอร์ dimensions ว่าโมเดลนี้รองรับหรือไม่",
+  provider_http_401: "9Router ปฏิเสธ API Key (HTTP 401) กรุณาตรวจและบันทึก 9Router API Key ใหม่",
+  provider_http_403: "ถูกปฏิเสธสิทธิ์ (HTTP 403) กรุณาตรวจ CF-Access-Client-Id / CF-Access-Client-Secret หรือสิทธิ์เรียกโมเดลบน 9Router",
+  provider_http_404: "ไม่พบเส้นทางหรือโมเดลบน 9Router (HTTP 404) กรุณาตรวจ Base URL (/v1) และชื่อ Model ID",
+  provider_http_429: "ถูกจำกัดโควตา/อัตราเรียกใช้งานจาก 9Router หรือต้นทาง (HTTP 429) กรุณารอสักครู่แล้วลองใหม่",
+  provider_http_500: "เซิร์ฟเวอร์ 9Router หรือโมเดลต้นทางเกิดข้อผิดพลาดภายใน (HTTP 500)",
+  provider_http_502: "9Router เชื่อมต่อโมเดลต้นทางไม่สำเร็จ (HTTP 502 Bad Gateway)",
+  provider_http_503: "บริการ 9Router หรือโมเดลต้นทางไม่พร้อมใช้งานชั่วคราว (HTTP 503)",
+  provider_http_504: "9Router รอคำตอบจากโมเดลต้นทางนานเกินไป (HTTP 504 Gateway Timeout)",
 };
+
+function formatError(code: string, fallback: string): string {
+  if (messages[code]) return messages[code];
+  if (/^provider_http_\d{3}$/.test(code)) {
+    return `ผู้ให้บริการตอบกลับด้วยข้อผิดพลาด (${code.replace("provider_http_", "HTTP ")}) กรุณาตรวจการตั้งค่าบน 9Router`;
+  }
+  return code ? `${fallback} (รหัส: ${code})` : fallback;
+}
 
 async function readResponse<T>(response: Response): Promise<T> {
   const data = await response.json();
@@ -136,7 +167,7 @@ export default function EmbeddingPage() {
     } catch (err) {
       const key = err instanceof Error ? err.message : "";
       if (key === "step_up_required") setNeedsMfa(true);
-      setError(messages[key] || "ดำเนินการไม่สำเร็จ กรุณาตรวจการตั้งค่าแล้วลองใหม่");
+      setError(formatError(key, "ดำเนินการไม่สำเร็จ กรุณาตรวจการตั้งค่าแล้วลองใหม่"));
     } finally {
       setBusy(false);
     }
@@ -170,7 +201,69 @@ export default function EmbeddingPage() {
     } catch (err) {
       const key = err instanceof Error ? err.message : "";
       if (key === "step_up_required") setNeedsMfa(true);
-      setError(messages[key] || "ยืนยันผลบันทึกไม่ได้ กรุณารีเฟรชสถานะ");
+      setError(formatError(key, "บันทึก API Key ไม่สำเร็จ กรุณารีเฟรชสถานะแล้วลองใหม่"));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function saveCfAccess(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!settings || busy) return;
+    if (Date.now() >= settings.writeUntil) {
+      setNeedsMfa(true);
+      return;
+    }
+    const form = event.currentTarget;
+    const fields = new FormData(form);
+    const payload = JSON.stringify({
+      cf_access_client_id: String(fields.get("cf_access_client_id") ?? "").trim(),
+      cf_access_client_secret: String(fields.get("cf_access_client_secret") ?? "").trim(),
+    });
+    form.reset();
+    setBusy(true);
+    setError("");
+    setNotice("");
+    setResult(undefined);
+    try {
+      await readResponse(await fetch(endpoint + "/credential", {
+        method: "POST", cache: "no-store",
+        headers: { "Content-Type": "application/json", "X-Sarn-CSRF": settings.csrf },
+        body: payload,
+      }));
+      setNotice("บันทึก Cloudflare Access Service Token แบบเข้ารหัสแล้ว");
+      setSettings(await fetchSettings());
+    } catch (err) {
+      const key = err instanceof Error ? err.message : "";
+      if (key === "step_up_required") setNeedsMfa(true);
+      setError(formatError(key, "บันทึก CF Access Token ไม่สำเร็จ กรุณาลองใหม่"));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function clearCfAccess() {
+    if (!settings || busy) return;
+    if (Date.now() >= settings.writeUntil) {
+      setNeedsMfa(true);
+      return;
+    }
+    setBusy(true);
+    setError("");
+    setNotice("");
+    setResult(undefined);
+    try {
+      await readResponse(await fetch(endpoint + "/credential", {
+        method: "POST", cache: "no-store",
+        headers: { "Content-Type": "application/json", "X-Sarn-CSRF": settings.csrf },
+        body: JSON.stringify({ clear_cf_access: true }),
+      }));
+      setNotice("ล้าง Cloudflare Access Service Token แล้ว");
+      setSettings(await fetchSettings());
+    } catch (err) {
+      const key = err instanceof Error ? err.message : "";
+      if (key === "step_up_required") setNeedsMfa(true);
+      setError(formatError(key, "ล้าง CF Access Token ไม่สำเร็จ"));
     } finally {
       setBusy(false);
     }
@@ -211,6 +304,7 @@ export default function EmbeddingPage() {
     {signedIn && settings && <>
       <dl className={styles.status}>
         <div><dt>9Router API key</dt><dd>{settings.credential_configured ? "ตั้งค่าแล้ว" : settings.credential_error ? "อ่านคีย์ไม่ได้" : "ยังไม่ได้ตั้งค่า"}</dd></div>
+        <div><dt>Cloudflare Access</dt><dd>{settings.cf_access_configured ? "ตั้งค่าแล้ว" : "ยังไม่ได้ตั้งค่า"}</dd></div>
         <div><dt>Workers AI</dt><dd>{settings.workers_ai_bound ? "เชื่อมแล้ว" : "ยังไม่เชื่อม"}</dd></div>
         <div><dt>Vectorize</dt><dd>{settings.vectorize_bound ? "เชื่อมแล้ว" : "ยังไม่เชื่อม"}</dd></div>
       </dl>
@@ -245,6 +339,18 @@ export default function EmbeddingPage() {
           <label>9Router API key<input type="password" name="api_key" required maxLength={4096} autoComplete="new-password" /></label>
           <button type="submit">บันทึก API key</button>
           <button type="button" onClick={() => void fetchSettings().then(setSettings).catch(() => setError("โหลดสถานะ Secret ไม่สำเร็จ"))}>รีเฟรชสถานะ</button>
+        </fieldset>
+      </form>}
+      {router && <form className={styles.card} onSubmit={saveCfAccess} autoComplete="off">
+        <h2>{settings.cf_access_configured ? "แก้ไข Cloudflare Access Service Token" : "เพิ่ม Cloudflare Access Service Token (ไม่บังคับ)"}</h2>
+        <p>ใช้เมื่อ 9Router อยู่หลัง Cloudflare Access ระบบเข้ารหัสด้วยคีย์หลักก่อนบันทึก และไม่แสดงค่าซ้ำ</p>
+        <fieldset disabled={busy || !settings.credential_store_ready}>
+          <label>CF-Access-Client-Id<input type="password" name="cf_access_client_id" required maxLength={512} autoComplete="new-password" /></label>
+          <label>CF-Access-Client-Secret<input type="password" name="cf_access_client_secret" required maxLength={4096} autoComplete="new-password" /></label>
+          <div className={styles.actions}>
+            <button type="submit">บันทึก CF Access Token</button>
+            {settings.cf_access_configured && <button type="button" onClick={() => void clearCfAccess()}>ล้าง CF Access Token</button>}
+          </div>
         </fieldset>
       </form>}
       {needsMfa && <form className={styles.card} onSubmit={confirmMfa}>

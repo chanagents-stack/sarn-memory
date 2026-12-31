@@ -100,11 +100,18 @@ export interface Env extends RateConfig {
   OAUTH_ALLOW_EDIT?: string;
   /** Opt-in flag to allow explicit curator-scope (L3 structure.manage) OAuth consent for Dot (default false). */
   OAUTH_ALLOW_STRUCTURE?: string;
+  /** Explicit opt-in for L4 consent and separately selected add-ons. */
+  OAUTH_ISSUER?: string;
+  OAUTH_ALLOW_MAINTAINER?: string;
+  OAUTH_ALLOW_ADDONS?: string;
+  A2A_TOOLS?: string;
   /** Optional 9Router server-side embedding config (never exposed to agents). */
   NINEROUTER_BASE_URL?: string;
   NINEROUTER_EMBEDDING_KEY?: string;
   NINEROUTER_CREDENTIAL_MASTER?: string;
   NINEROUTER_EMBEDDING_MODEL?: string;
+  NINEROUTER_CF_ACCESS_CLIENT_ID?: string;
+  NINEROUTER_CF_ACCESS_CLIENT_SECRET?: string;
   /** Comma-separated browser origins allowed to call the API. */
   ALLOWED_ORIGIN?: string;
   /** Legacy comma-separated alias kept for older deployments. */
