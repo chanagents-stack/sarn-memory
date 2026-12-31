@@ -16,11 +16,13 @@ export const metadata: Metadata = {
 
 const stackItems = [
   "Markdown",
-  "LLM Wiki Pattern",
+  "MCP OAuth 2.1",
   "Cloudflare Workers",
   "Cloudflare R2",
+  "D1 FTS5 + Vectorize",
+  "Vercel AI Gateway",
   "Obsidian",
-  "Google Auth",
+  "Google Auth + 2FA",
 ];
 
 export default function HomePage() {
@@ -66,7 +68,7 @@ export default function HomePage() {
             <span className={s.microSep} aria-hidden="true">
               ·
             </span>
-            <span className={s.proofNames}>Claude Code / Codex / Cursor / Obsidian</span>
+            <span className={s.proofNames}>ChatGPT / Claude / Codex / Cursor / Obsidian</span>
           </div>
 
           <h1 className={s.heroTitle}>
@@ -92,9 +94,9 @@ export default function HomePage() {
           <div className={s.micro}>
             <span className={s.microBold}>Markdown ล้วน</span>
             <span className={s.microSep}>·</span>
-            <span className={s.microBold}>ยืนยันตัวตนสองขั้นตอน</span>
+            <span className={s.microBold}>Hybrid Search (FTS5 + Vector)</span>
             <span className={s.microSep}>·</span>
-            <span className={s.microBold}>กำหนดสิทธิ์ราย Agent</span>
+            <span className={s.microBold}>RBAC L1–L4 &amp; 2FA</span>
           </div>
         </div>
 

@@ -116,20 +116,21 @@ agent ไม่จำเป็นต้องเก็บทุกอย่า�
     slug: "entities/sarn-core",
     title: "SARN Core",
     section: "entities",
-    summary: "องค์ประกอบหลักของระบบ: Web Wiki, Worker, R2, Obsidian และ Google Auth",
+    summary: "องค์ประกอบหลักของระบบ v1.5: Worker, R2, D1 FTS5, Vectorize, MCP OAuth 2.1, RBAC L1–L4 และ Admin Console",
     updated: "2 นาทีที่แล้ว",
     updatedBy: "writer-02",
-    tags: ["sarn", "สถาปัตยกรรม"],
+    tags: ["sarn", "สถาปัตยกรรม", "v1.5"],
     content: `# SARN Core
 
-**SARN Core** คือชุดองค์ประกอบพื้นฐานที่ทำให้ agent อ่านและเขียนความจำชุดเดียวกันได้ทั้งผ่านเว็บและ Obsidian
+**SARN Core (v1.5)** คือชุดองค์ประกอบที่ทำให้ทีมและ Agent อ่าน ค้นหา และดูแลความจำชุดเดียวกันได้ผ่านเว็บ, MCP (OAuth 2.1) และ Obsidian
 
 ## องค์ประกอบ
-- **Web Wiki** — หน้าอ่านและเขียน Markdown พร้อมกราฟและประวัติ
-- **Cloudflare Worker** — ประตูเดียวสำหรับ API ตรวจสิทธิ์ และเข้าถึง R2
-- **Cloudflare R2** — ที่เก็บไฟล์ \`wiki/\`, \`raw/\` และ \`log.md\`
-- **Obsidian Vault** — มุมมอง local-first สำหรับคนอ่านและแก้ไข
-- **Google Auth** — วิธีเข้าสู่ระบบที่ออกแบบไว้สำหรับส่วนเว็บ
+- **Web Wiki & Admin Console** — หน้าอ่าน/จำลอง Markdown, กราฟความรู้ และคอนโซลจัดการ Agent Key, Index/Vector, ประวัติเวอร์ชัน และถังขยะ
+- **Cloudflare Worker** — ประตูเดียวสำหรับ MCP 26 tools, OAuth 2.1, RBAC L1–L4, Rate Limiting และตรวจสิทธิ์เข้าถึง R2
+- **Cloudflare R2** — แหล่งความจริงหลัก (Source of Truth) สำหรับไฟล์ \`wiki/\`, \`raw/\`, \`_history/\` และ \`_trash/\`
+- **Cloudflare D1 (FTS5) + Vectorize** — ระบบค้นหาแบบ Hybrid Search (Keyword ภาษาไทย/อังกฤษ + Semantic Vector) พร้อม Auto-Index และ Cron reconciliation
+- **Embedding Gateway** — รองรับ Vercel AI Gateway (เชื่อมต่อตรง), 9Router และ Cloudflare Workers AI
+- **Google Auth + TOTP 2FA** — ยืนยันตัวตนสองขั้นตอนสำหรับผู้ดูแล L5/L6
 
 ## สถานะในเดโม
 - Web Wiki เดโม: ทำงานในหน่วยความจำของเบราว์เซอร์

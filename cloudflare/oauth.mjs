@@ -353,7 +353,7 @@ return {
       for (const headerName of ["Content-Security-Policy", "Content-Security-Policy-Report-Only"]) {
         const policy = res.headers.get(headerName);
         if (policy && policy.includes("script-src 'self'")) {
-          res.headers.set(headerName, policy.replace("script-src 'self'", "script-src 'self' " + hashes));
+          res.headers.set(headerName, policy.replaceAll("script-src 'self'", "script-src 'self' " + hashes));
         }
       }
     }
