@@ -7,7 +7,7 @@ import styles from "./embedding.module.css";
 
 const endpoint = "/api/admin/embedding";
 const emptyProfile = {
-  provider: "9router", model_id: "", expected_dimensions: 1024,
+  provider: "9router", base_url: "", model_id: "", expected_dimensions: 1024,
   upstream_identity: "", enabled: false,
 };
 type Profile = typeof emptyProfile;
@@ -75,7 +75,11 @@ export default function EmbeddingPage() {
       void fetchSettings(controller.signal).then(data => {
         if (controller.signal.aborted) return;
         setSettings(data);
-        if (data.profile) setDraft({...data.profile, upstream_identity:data.profile.upstream_identity ?? ""});
+        setDraft(data.profile ? {
+          ...data.profile,
+          base_url: data.profile.base_url || data.approved_base_url || "",
+          upstream_identity: data.profile.upstream_identity ?? "",
+        } : {...emptyProfile, base_url:data.approved_base_url ?? ""});
       }).catch(err => {
         if (!controller.signal.aborted) setError(messages[err.message] || "โหลดโปรไฟล์ไม่สำเร็จ");
       });
@@ -103,7 +107,7 @@ export default function EmbeddingPage() {
     try {
       const data = {
         provider: draft.provider,
-        base_url: draft.provider === "9router" ? settings.approved_base_url : null,
+        base_url: draft.provider === "9router" ? draft.base_url : null,
         model_id: draft.model_id,
         expected_dimensions: draft.expected_dimensions,
         upstream_identity: draft.upstream_identity,
@@ -117,9 +121,11 @@ export default function EmbeddingPage() {
       });
       if (action === "profile") {
         await readResponse(response);
+        const saved = await fetchSettings();
+        setSettings(saved);
+        if (saved.profile) setDraft({...saved.profile, base_url:saved.profile.base_url ?? "", upstream_identity:saved.profile.upstream_identity ?? ""});
         setDirty(false);
         setNotice("บันทึกโปรไฟล์เรียบร้อย");
-        setSettings(await fetchSettings());
       } else {
         setResult(await readResponse<TestResult>(response));
       }
@@ -176,7 +182,11 @@ export default function EmbeddingPage() {
           <label>ผู้ให้บริการ<select value={draft.provider} onChange={event => change("provider",event.target.value)}>
             <option value="9router">9Router</option><option value="workers_ai">Cloudflare Workers AI</option>
           </select></label>
-          {router && <label>URL ที่ได้รับอนุญาต<input readOnly value={settings.approved_base_url || "ยังไม่ได้ตั้ง NINEROUTER_BASE_URL"} /></label>}
+          {router && <label>9Router Embeddings URL
+            <input required type="url" value={draft.base_url} onChange={event => change("base_url", event.target.value)}
+              aria-describedby="embedding-url-help" />
+            <small id="embedding-url-help">ใช้ URL ของ 9Router ที่ได้รับอนุญาต ลงท้ายด้วย /v1 หรือ /v1/embeddings</small>
+          </label>}
           {router && <p>ตั้งหรือเปลี่ยนคีย์ผ่าน Cloudflare Worker Secrets ด้วยชื่อ <code>NINEROUTER_EMBEDDING_KEY</code></p>}
           <div className={styles.fields}>
             <label>Model ID<input required maxLength={120} placeholder={router ? "bge-m3" : "@cf/baai/bge-m3"} value={draft.model_id} onChange={event => change("model_id",event.target.value)} /></label>

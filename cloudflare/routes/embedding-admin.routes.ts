@@ -114,7 +114,10 @@ export async function handleEmbeddingAdmin(
     let baseUrl: string | null = null;
     if (provider === "9router") {
       if (typeof body.base_url !== "string") return reply({ error: "invalid_base_url" }, 400);
-      baseUrl = validateApprovedBaseUrl(body.base_url);
+      const suppliedUrl = validateApprovedBaseUrl(body.base_url);
+      // Accept the provider's callable endpoint as well as the approved base.
+      // Store only the base because the adapter appends /embeddings.
+      baseUrl = suppliedUrl === approvedBaseUrl + "/embeddings" ? approvedBaseUrl : suppliedUrl;
       if (!approvedBaseUrl || !approvedBaseUrl.startsWith("https:") || baseUrl !== approvedBaseUrl) {
         return reply({ error: "base_url_not_approved" }, 400);
       }

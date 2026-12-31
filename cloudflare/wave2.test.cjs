@@ -251,12 +251,13 @@ test("M4 & M5: Hybrid RRF search, generation isolation, wiki_related, scoped rei
     iat:old,exp:Date.now()+60000,
   },"wave2-test-secret");
   assert.equal((await post(profile,{headers:{Cookie:"sarn_session="+stale}})).status,401);
-  const saveProf = await post(profile);
+  const saveProf = await post({...profile,base_url:profile.base_url+"/embeddings"});
   assert.equal(saveProf.status, 200);
   const savedJson = await saveProf.json();
   assert.equal(savedJson.ok, true);
   assert.match(savedJson.generation, /9router:bge-m3:d1024/);
   const stored=await searchDb.prepare("SELECT * FROM embedding_profiles WHERE profile_id='default'").first();
+  assert.equal(stored.base_url, profile.base_url);
   assert.equal(stored.credential_ref,"NINEROUTER_EMBEDDING_KEY");
   assert.doesNotMatch(JSON.stringify(stored),/synthetic-embedding-credential|fixture-must-not-persist/);
   const changed = await post({...profile,model_id:"another-model",expected_dimensions:4});
