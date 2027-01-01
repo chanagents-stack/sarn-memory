@@ -41,6 +41,8 @@ function fixture() {
   keyDb.exec(fs.readFileSync(__dirname + "/agent-keys.sql", "utf8"));
   const searchDb = new DatabaseSync(":memory:");
   searchDb.exec(fs.readFileSync(__dirname + "/search-catalog.sql", "utf8"));
+  searchDb.exec(fs.readFileSync(__dirname + "/migrations/0005_console_full_features.sql", "utf8"));
+  const bucketStore = new Map();
 
   const now = Date.now();
   const insKey = keyDb.prepare(
@@ -66,7 +68,14 @@ function fixture() {
     TRASH_TOOLS: "true",
     KEY_DB: wrapSqlite(keyDb),
     SEARCH_DB: wrapSqlite(searchDb),
-    WIKI_BUCKET: { get: async () => null, put: async () => ({ etag: "a" }), delete: async () => {}, list: async () => ({ objects: [] }) },
+    WIKI_PREFIX: "wiki/",
+    WIKI_BUCKET: {
+      store: bucketStore,
+      get: async (k) => bucketStore.has(k) ? { etag: "e1", text: async () => bucketStore.get(k) } : null,
+      put: async (k, v) => { bucketStore.set(k, v); return { etag: "e1" }; },
+      delete: async (k) => { bucketStore.delete(k); },
+      list: async () => ({ objects: [] }),
+    },
   };
   const sessionFor = async (email) => "sarn_session=" + await signToken({
     sub: email, google_sub: "g-" + email, iat: Date.now(), exp: Date.now() + 3600000,
@@ -115,7 +124,7 @@ test("T5 system overview reports key lifecycle, L5/L6 separation, and leaks no s
     allowed_expiry_days: [7, 30, 90],
   });
   assert.ok(Array.isArray(body.l6_scoped_operations));
-  assert.ok(body.l6_scoped_operations.every(op => op.available === false));
+  assert.ok(body.l6_scoped_operations.every(op => op.available === true));
 
   const adminRes = await send("/api/admin/system/overview", { Cookie: await sessionFor(ADMIN) });
   assert.equal(adminRes.status, 200);
@@ -140,4 +149,53 @@ test("T5 activity log returns bounded, filterable, sanitized events", async () =
   assert.equal(filtered.events.length, 1);
   assert.equal(filtered.events[0].action, "restore");
   assert.equal(filtered.events[0].path, "notes/b.md");
+});
+
+test("T5 L6 Owner scoped operations: central policy, L5 role delegation, and private R2 metadata backup/restore", async () => {
+  const { env, send, sessionFor } = fixture();
+  const owner = await sessionFor(OWNER);
+  const admin = await sessionFor(ADMIN);
+  const postAs = async (cookie, path, body) => {
+    const me = await (await send("/api/admin/console/me", { Cookie: cookie })).json();
+    return send(path, { Cookie: cookie, Origin: origin, "Content-Type": "application/json", "X-Sarn-CSRF": me.csrf }, "POST", body);
+  };
+
+  // L5 Admin is denied L6 mutations
+  assert.equal((await postAs(admin, "/api/admin/system/policy", { cron_retention_days: 45 })).status, 403);
+  assert.equal((await postAs(admin, "/api/admin/system/roles", { action: "grant", email: "newadmin@example.org" })).status, 403);
+  assert.equal((await postAs(admin, "/api/admin/system/backups", { action: "create" })).status, 403);
+
+  // L6 Owner updates central policy
+  const polRes = await postAs(owner, "/api/admin/system/policy", {
+    cron_retention_days: 60,
+    default_max_documents: 80,
+    default_max_input_tokens: 200000,
+  });
+  assert.equal(polRes.status, 200);
+  const polBody = await polRes.json();
+  assert.equal(polBody.policies.cron_retention_days, 60);
+
+  // L6 Owner creates private R2 backup snapshot
+  const bkpRes = await postAs(owner, "/api/admin/system/backups", { action: "create" });
+  assert.equal(bkpRes.status, 200);
+  const bkp = await bkpRes.json();
+  assert.match(bkp.backup_id, /^bkp_/);
+  assert.ok([...env.WIKI_BUCKET.store.keys()].some(k => k.startsWith("wiki/_backups/bkp_")));
+
+  // Change policy, then restore from backup -> policy reverts to 60
+  await postAs(owner, "/api/admin/system/policy", { cron_retention_days: 14 });
+  const restRes = await postAs(owner, "/api/admin/system/backups", { action: "restore", backup_id: bkp.backup_id });
+  assert.equal(restRes.status, 200);
+  const afterRest = await (await send("/api/admin/system/policy", { Cookie: owner })).json();
+  assert.equal(afterRest.policies.cron_retention_days, 60);
+
+  // L6 Owner grants & revokes L5 delegation; root owner cannot be modified
+  assert.equal((await postAs(owner, "/api/admin/system/roles", { action: "revoke", email: OWNER })).status, 409);
+  const grantRes = await postAs(owner, "/api/admin/system/roles", { action: "grant", email: "ops@example.org" });
+  assert.equal(grantRes.status, 200);
+  const rolesList = await (await send("/api/admin/system/roles", { Cookie: owner })).json();
+  assert.equal(rolesList.delegations.length, 1);
+  assert.equal(rolesList.delegations[0].active, true);
+  assert.equal(rolesList.delegations[0].masked_email, "ops***@example.org");
+  assert.equal((await postAs(owner, "/api/admin/system/roles", { action: "revoke", email: "ops@example.org" })).status, 200);
 });

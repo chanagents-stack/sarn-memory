@@ -115,7 +115,9 @@ test("AdminConsoleView enforces unauthorized, 2FA, denied and server-gated navig
 });
 
 test("IndexStatusPanel and IndexJobsView show explicit zero catalog, accepted != ready, and T3 Manual Index controls", () => {
-  const { default: IndexStatusPanel } = loadTsx("components/connect/IndexStatusPanel.tsx");
+  const { default: IndexStatusPanel } = loadTsx("components/connect/IndexStatusPanel.tsx", {
+    "@/components/Session": { sessionChanged: () => {} },
+  });
   const { IndexJobsView } = loadTsx("components/connect/IndexJobsPanel.tsx", {
     "@/components/Session": { sessionChanged: () => {} },
   });
@@ -177,8 +179,10 @@ test("IndexStatusPanel and IndexJobsView show explicit zero catalog, accepted !=
   assert.match(adminJobsHtml, /รันต่อเฉพาะรายการที่ล้มเหลว/);
 });
 
-test("SystemSecurityView displays L5/L6 separation and marks unsupported L6 actions unavailable", () => {
-  const { SystemSecurityView } = loadTsx("components/connect/SystemSecurityPanel.tsx");
+test("SystemSecurityView displays L5/L6 separation and L6 scoped operation controls", () => {
+  const { SystemSecurityView } = loadTsx("components/connect/SystemSecurityPanel.tsx", {
+    "@/components/Session": { sessionChanged: () => {} },
+  });
   const html = renderToStaticMarkup(React.createElement(SystemSecurityView, {
     overview: {
       checked_at: "2027-01-01T00:00:00.000Z",
@@ -188,7 +192,7 @@ test("SystemSecurityView displays L5/L6 separation and marks unsupported L6 acti
       flags: { RBAC_V2: true },
       rbac: { current_role: "admin", owner_count: 1, admin_count: 2 },
       keys_summary: { available: true, total: 3, active: 2, revoked: 1, expired: 0, expiring_within_7d: 1, allowed_expiry_days: [7, 30, 90] },
-      l6_scoped_operations: [{ id: "policy_update", label: "ปรับนโยบาย", available: false, reason: "future" }],
+      l6_scoped_operations: [{ id: "policy_update", label: "ปรับนโยบาย", available: true, reason: "owner_l6_2fa" }],
     },
     loading: false,
     error: "",
@@ -200,7 +204,7 @@ test("SystemSecurityView displays L5/L6 separation and marks unsupported L6 acti
   }));
   assert.match(html, /L5 Admin/);
   assert.match(html, /7 \/ 30 \/ 90 วัน/);
-  assert.match(html, /ยังไม่เปิดใช้งาน/);
+  assert.match(html, /สงวนไว้สำหรับ Owner L6/);
 });
 
 test("export contains enforced CSP and build-specific Next hashes",()=>{

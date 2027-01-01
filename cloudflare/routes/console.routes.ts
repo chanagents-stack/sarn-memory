@@ -98,6 +98,7 @@ async function consoleStatus(env: Env, role: Role) {
   let outbox: { pending: number; processing: number; failed: number; dlq: number; oldest_pending_at: string | null } | null = null;
   let cron: Record<string, unknown> | null = null;
   let profile: EmbeddingProfileRecord | null | undefined;
+  let providerTest: { status: string; tested_at: string | null; latency_ms: number | null; error_code: string | null } | null = null;
 
   if (db) {
     // One aggregate query (no per-row scan in the Worker) over shared, active documents.
@@ -154,6 +155,18 @@ async function consoleStatus(env: Env, role: Role) {
       };
     }
     profile = await safeFirst<EmbeddingProfileRecord>(db, "SELECT * FROM embedding_profiles WHERE profile_id = 'default'");
+    const ptest = await safeFirst<{ status: string; tested_at: number; latency_ms: number | null; error_code: string | null }>(
+      db,
+      "SELECT status, tested_at, latency_ms, error_code FROM provider_test_runs ORDER BY tested_at DESC LIMIT 1",
+    );
+    if (ptest) {
+      providerTest = {
+        status: ptest.status,
+        tested_at: iso(ptest.tested_at),
+        latency_ms: ptest.latency_ms ?? null,
+        error_code: ptest.error_code ?? null,
+      };
+    }
   }
 
   const catalogComplete = reconcile
@@ -194,8 +207,7 @@ async function consoleStatus(env: Env, role: Role) {
           updated_at: iso(profile.updated_at),
         }
       : { configured: false },
-    // Synthetic provider tests are not persisted yet; report unknown rather than inventing a result.
-    provider_test: null,
+    provider_test: providerTest,
   };
 }
 

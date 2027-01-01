@@ -148,5 +148,31 @@ export async function handleIndexAdmin(
     return reply(res.data);
   }
 
+  if (url.pathname === "/api/admin/index/auto-policy") {
+    if (!isHumanOwner(env, session.sub)) return reply({ error: "owner_required" }, 403);
+    if (!env.SEARCH_DB) return reply({ error: "search_db_not_bound" }, 503);
+    const profile = await env.SEARCH_DB.prepare(
+      "SELECT profile_id, auto_index, daily_token_budget FROM embedding_profiles WHERE profile_id = 'default'",
+    ).first<{ profile_id: string; auto_index: number; daily_token_budget: number }>();
+    if (!profile) return reply({ error: "profile_not_configured" }, 404);
+
+    const nextAuto = typeof body.auto_index === "boolean" ? (body.auto_index ? 1 : 0) : profile.auto_index;
+    const rawBudget = body.daily_token_budget;
+    let nextBudget = profile.daily_token_budget;
+    if (rawBudget !== undefined) {
+      if (typeof rawBudget !== "number" || !Number.isInteger(rawBudget) || rawBudget < 1000 || rawBudget > 100_000_000) {
+        return reply({ error: "invalid_daily_token_budget" }, 400);
+      }
+      nextBudget = rawBudget;
+    }
+
+    await env.SEARCH_DB.prepare(
+      "UPDATE embedding_profiles SET auto_index = ?, daily_token_budget = ?, updated_by = ?, updated_at = ? WHERE profile_id = 'default'",
+    )
+      .bind(nextAuto, nextBudget, session.sub, now)
+      .run();
+    return reply({ ok: true, auto_index: Boolean(nextAuto), daily_token_budget: nextBudget });
+  }
+
   return reply({ error: "not_found" }, 404);
 }

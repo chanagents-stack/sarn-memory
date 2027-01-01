@@ -372,6 +372,7 @@ export async function handleEmbeddingAdmin(
           "ok",
           `ได้รับเวกเตอร์ครบ ${result.dimensions} มิติ (${result.latency_ms} ms · Cosine ${result.consistency_cosine})`,
         );
+        await recordProviderTest(searchDb, profile, "passed", result.latency_ms, null);
         return reply({ ...result, discovered_models: models, steps });
       }
       if (profile.provider === "vercel_ai_gateway") {
@@ -398,6 +399,7 @@ export async function handleEmbeddingAdmin(
           "ok",
           `ได้รับเวกเตอร์ครบ ${result.dimensions} มิติ (${result.latency_ms} ms · Cosine ${result.consistency_cosine})`,
         );
+        await recordProviderTest(searchDb, profile, "passed", result.latency_ms, null);
         return reply({ ...result, steps });
       }
       if (!env.AI) {
@@ -412,6 +414,7 @@ export async function handleEmbeddingAdmin(
         "ok",
         `ได้รับเวกเตอร์ครบ ${result.dimensions} มิติ (${result.latency_ms} ms · Cosine ${result.consistency_cosine})`,
       );
+      await recordProviderTest(searchDb, profile, "passed", result.latency_ms, null);
       return reply({ ...result, steps });
     } catch (err) {
       let errCode = "provider_test_failed";
@@ -430,9 +433,32 @@ export async function handleEmbeddingAdmin(
         }
       }
       logStep("embed_response", "error", `ล้มเหลวด้วยรหัส ${errCode}`);
+      await recordProviderTest(searchDb, profile, "failed", Date.now() - testStart, errCode);
       return reply({ ok: false, error: errCode, steps }, 502);
     }
   }
 
   return reply({ error: "not_found" }, 404);
+}
+
+async function recordProviderTest(
+  db: NonNullable<Env["SEARCH_DB"]>,
+  profile: EmbeddingProfileRecord,
+  status: "passed" | "failed",
+  latencyMs: number,
+  errorCode: string | null,
+): Promise<void> {
+  try {
+    const now = Date.now();
+    const id = `ptest_${now.toString(36)}_${crypto.randomUUID().replace(/-/g, "").slice(0, 8)}`;
+    await db.prepare(
+      `INSERT INTO provider_test_runs(test_id, tested_at, status, provider, model_id, dimensions, latency_ms, error_code)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+      .bind(id, now, status, profile.provider, profile.model_id, profile.expected_dimensions, Math.max(0, Math.trunc(latencyMs)), errorCode)
+      .run();
+    await db.prepare("DELETE FROM provider_test_runs WHERE tested_at < ?").bind(now - 30 * 86_400_000).run();
+  } catch {
+    // Best-effort observational metric if migration 0005 is not yet applied.
+  }
 }

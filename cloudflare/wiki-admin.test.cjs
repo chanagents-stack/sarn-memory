@@ -201,3 +201,56 @@ test("T4 trash list & preview+confirm restore to original path", async () => {
   assert.equal(rExec.status, 200);
   assert.equal(await (await bucket.get("wiki/notes/old.md")).text(), "# Old\n\nTo be restored.");
 });
+
+test("T4 structure ops & diff: mkdir, move-doc (preview+confirm), diff, and trash-doc (preview+confirm)", async () => {
+  const { env, bucket, send, postAdmin, sessionFor } = fixture({ STRUCTURE_TOOLS: "true" });
+  const owner = await sessionFor(OWNER);
+
+  const mkRes = await postAdmin("/api/admin/wiki/mkdir", owner, { path: "projects/alpha/" });
+  assert.equal(mkRes.status, 200);
+  assert.equal((await mkRes.json()).prefix, "projects/alpha/");
+
+  const p1 = await bucket.put("wiki/notes/src.md", "# Src\n\nLine 1");
+  await indexDocumentFromR2(env, "notes/src.md");
+  const r1 = await recordRevision(env, {
+    relativePath: "notes/src.md", content: "# Src\n\nLine 1", etag: p1.etag,
+    actorType: "human", actorId: OWNER, actorLabel: "owner", channel: "web", action: "create",
+  });
+  const p2 = await bucket.put("wiki/notes/src.md", "# Src\n\nLine 1\nLine 2");
+  await indexDocumentFromR2(env, "notes/src.md");
+  const r2 = await recordRevision(env, {
+    relativePath: "notes/src.md", content: "# Src\n\nLine 1\nLine 2", etag: p2.etag,
+    actorType: "human", actorId: OWNER, actorLabel: "owner", channel: "web", action: "update",
+  });
+
+  // Diff between v1 and v2
+  const diffRes = await send(
+    `/api/admin/wiki/diff?path=notes/src.md&from_version=${encodeURIComponent(r1.revision_id)}&to_version=${encodeURIComponent(r2.revision_id)}`,
+    { Cookie: owner },
+  );
+  assert.equal(diffRes.status, 200);
+  const diff = await diffRes.json();
+  assert.ok(diff.added_lines >= 1);
+
+  // Move preview + confirm
+  const mvPrev = await (await postAdmin("/api/admin/wiki/move-doc", owner, {
+    path: "notes/src.md", destination: "projects/alpha/moved.md", if_match: p2.etag, dry_run: true,
+  })).json();
+  assert.ok(mvPrev.plan_id);
+  const mvExec = await postAdmin("/api/admin/wiki/move-doc", owner, {
+    path: "notes/src.md", destination: "projects/alpha/moved.md", if_match: p2.etag, dry_run: false, approved_plan_id: mvPrev.plan_id,
+  });
+  assert.equal(mvExec.status, 200);
+  const movedObj = await bucket.get("wiki/projects/alpha/moved.md");
+  assert.ok(movedObj);
+
+  // Trash preview + confirm
+  const trPrev = await (await postAdmin("/api/admin/wiki/trash-doc", owner, {
+    path: "projects/alpha/moved.md", if_match: movedObj.etag, reason: "test_trash", dry_run: true,
+  })).json();
+  assert.ok(trPrev.plan_id);
+  const trExec = await postAdmin("/api/admin/wiki/trash-doc", owner, {
+    path: "projects/alpha/moved.md", if_match: movedObj.etag, reason: "test_trash", dry_run: false, approved_plan_id: trPrev.plan_id,
+  });
+  assert.equal(trExec.status, 200);
+});

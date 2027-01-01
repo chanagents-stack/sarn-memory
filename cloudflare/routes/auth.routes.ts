@@ -721,16 +721,25 @@ export async function handleAuthRoutes(
     case "/api/admin/index/cancel":
     case "/api/admin/index/resume":
     case "/api/admin/index/events":
+    case "/api/admin/index/auto-policy":
       return handleIndexAdmin(request, env, await readSession(request, env), url, ctx);
     case "/api/admin/wiki/documents":
     case "/api/admin/wiki/history":
     case "/api/admin/wiki/version":
+    case "/api/admin/wiki/diff":
     case "/api/admin/wiki/trash":
     case "/api/admin/wiki/restore-version":
     case "/api/admin/wiki/restore-trash":
+    case "/api/admin/wiki/trash-doc":
+    case "/api/admin/wiki/mkdir":
+    case "/api/admin/wiki/rename-doc":
+    case "/api/admin/wiki/move-doc":
       return handleWikiAdmin(request, env, await readSession(request, env), url);
     case "/api/admin/system/overview":
     case "/api/admin/system/activity":
+    case "/api/admin/system/policy":
+    case "/api/admin/system/roles":
+    case "/api/admin/system/backups":
       return handleSystemAdmin(request, env, await readSession(request, env), url);
     case "/api/auth/google":
       return request.method === "GET"

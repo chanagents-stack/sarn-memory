@@ -1,5 +1,7 @@
 "use client";
 
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import { sessionChanged } from "@/components/Session";
 import {
   CRON_ERROR_HINTS,
   CRON_STATUS_LABELS,
@@ -13,6 +15,7 @@ export interface IndexStatusPanelProps {
   status: ConsoleStatus | null;
   loading?: boolean;
   onOpenEmbeddingTab?: () => void;
+  onRefreshStatus?: () => void;
 }
 
 export default function IndexStatusPanel({
@@ -20,7 +23,92 @@ export default function IndexStatusPanel({
   status,
   loading = false,
   onOpenEmbeddingTab,
+  onRefreshStatus,
 }: IndexStatusPanelProps) {
+  const csrfRef = useRef("");
+  const writeUntilRef = useRef(0);
+  const [autoIndexDraft, setAutoIndexDraft] = useState(false);
+  const [budgetDraft, setBudgetDraft] = useState(500_000);
+  const [busy, setBusy] = useState(false);
+  const [needsMfa, setNeedsMfa] = useState(false);
+  const [mfaCode, setMfaCode] = useState("");
+  const [notice, setNotice] = useState("");
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    if (status?.provider.configured) {
+      setAutoIndexDraft(status.provider.auto_index);
+      setBudgetDraft(status.provider.daily_token_budget);
+    }
+  }, [status?.provider.configured ? status.provider.auto_index : null, status?.provider.configured ? status.provider.daily_token_budget : null]);
+
+  async function refreshMeta() {
+    const res = await fetch("/api/admin/console/me", { cache: "no-store", credentials: "same-origin" });
+    if (!res.ok) return;
+    const data = (await res.json()) as { csrf?: string; writeUntil?: number };
+    if (data.csrf) csrfRef.current = data.csrf;
+    if (typeof data.writeUntil === "number") writeUntilRef.current = data.writeUntil;
+  }
+
+  async function saveAutoPolicy(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    if (busy) return;
+    setError("");
+    setNotice("");
+    if (!csrfRef.current) await refreshMeta();
+    if (Date.now() >= writeUntilRef.current) {
+      setNeedsMfa(true);
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await fetch("/api/admin/index/auto-policy", {
+        method: "POST",
+        cache: "no-store",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json", "X-Sarn-CSRF": csrfRef.current },
+        body: JSON.stringify({ auto_index: autoIndexDraft, daily_token_budget: budgetDraft }),
+      });
+      const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+      if (!res.ok) {
+        const code = typeof data.error === "string" ? data.error : `http_${res.status}`;
+        if (code === "step_up_required") setNeedsMfa(true);
+        throw new Error(code);
+      }
+      setNotice("บันทึกนโยบาย Auto Vector Index เรียบร้อยแล้ว");
+      onRefreshStatus?.();
+    } catch (err) {
+      setError(`บันทึกนโยบายไม่สำเร็จ (${err instanceof Error ? err.message : "error"})`);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function submitMfa(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      const res = await fetch("/api/auth/2fa/verify", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json", "X-Sarn-Step-Up": "keys" },
+        body: JSON.stringify({ code: mfaCode }),
+      });
+      if (!res.ok) throw new Error("mfa_failed");
+      await refreshMeta();
+      setNeedsMfa(false);
+      setMfaCode("");
+      setNotice("ยืนยัน 2FA สำเร็จ กรุณากดบันทึกอีกครั้ง");
+      sessionChanged();
+    } catch {
+      setError("ยืนยัน 2FA ไม่สำเร็จ กรุณาใช้รหัส 6 หลักล่าสุด");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   if (!status) {
     return (
       <div className={s.card}>
@@ -36,6 +124,7 @@ export default function IndexStatusPanel({
     const providerConfigured = status.provider.configured;
     const autoVectorGate = providerConfigured && status.provider.auto_index;
     const hintKey = run?.error_code || run?.skip_reason || "";
+    const isOwner = status.role === "owner";
 
     return (
       <div className={s.grid}>
@@ -72,10 +161,62 @@ export default function IndexStatusPanel({
               <dd className={s.mono}>{status.cron_schedule}</dd>
             </div>
           </dl>
-          <div className={s.callout}>
-            การเปลี่ยนแปลง Worker flags หรือ Cloudflare bindings ต้องทำผ่าน{" "}
-            <code className={s.mono}>wrangler.jsonc</code> หรือ Cloudflare Dashboard เท่านั้น — แม้โมเดล Embedding ล่ม การค้นหาคำหลัก (Catalog/FTS) ยังทำงานได้ตามปกติ
-          </div>
+
+          {providerConfigured && (
+            <form className={s.previewBox} onSubmit={e => void saveAutoPolicy(e)}>
+              <strong>ตั้งค่านโยบาย Auto Vector Embedding (Owner L6 + 2FA)</strong>
+              <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13 }}>
+                <input
+                  type="checkbox"
+                  checked={autoIndexDraft}
+                  disabled={!isOwner || busy}
+                  onChange={e => setAutoIndexDraft(e.target.checked)}
+                />
+                <span>อนุญาตให้ Cron สร้าง/อัปเดตเวกเตอร์อัตโนมัติ (profile.auto_index)</span>
+              </label>
+              <label className={s.field}>
+                <span>งบ Token รายวัน (1,000 – 100,000,000)</span>
+                <input
+                  type="number"
+                  className={s.input}
+                  min={1000}
+                  max={100000000}
+                  step={10000}
+                  disabled={!isOwner || busy}
+                  value={budgetDraft}
+                  onChange={e => setBudgetDraft(Number(e.target.value))}
+                />
+              </label>
+              {error && <div role="alert" className={s.alert}>{error}</div>}
+              {notice && <div role="status" className={s.callout}>{notice}</div>}
+              <div className={s.controls}>
+                <button type="submit" className={`${s.btn} ${s.btnPrimary}`} disabled={!isOwner || busy}>
+                  {busy ? "กำลังบันทึก…" : "บันทึกนโยบาย Auto Index"}
+                </button>
+              </div>
+            </form>
+          )}
+
+          {needsMfa && (
+            <form className={s.previewBox} onSubmit={e => void submitMfa(e)}>
+              <strong>ยืนยัน 2FA ก่อนปรับนโยบาย Auto Index</strong>
+              <div className={s.controls}>
+                <input
+                  type="text"
+                  className={s.input}
+                  style={{ maxWidth: 180 }}
+                  inputMode="numeric"
+                  pattern="[0-9]{6}"
+                  maxLength={6}
+                  required
+                  placeholder="รหัส 6 หลัก"
+                  value={mfaCode}
+                  onChange={e => setMfaCode(e.target.value)}
+                />
+                <button type="submit" className={`${s.btn} ${s.btnPrimary}`} disabled={busy}>ยืนยัน 2FA</button>
+              </div>
+            </form>
+          )}
         </article>
 
         <article className={s.card}>
@@ -151,6 +292,7 @@ export default function IndexStatusPanel({
   const vectorCounts = status.vector.counts;
   const catalogZero = status.catalog.available && catalogCounts !== null && catalogCounts.total === 0;
   const acceptedOnly = vectorCounts !== null && vectorCounts.accepted > 0 && vectorCounts.ready === 0;
+  const ptest = status.provider_test;
 
   return (
     <div className={s.grid}>
@@ -183,7 +325,7 @@ export default function IndexStatusPanel({
         </div>
         {catalogZero && (
           <div className={`${s.callout} ${s.calloutWarn}`}>
-            Catalog ยังไม่มีเอกสารใน D1 (0 รายการ) — รอ Cron รอบถัดไป หรือใช้คำสั่ง Scan missing catalog เมื่อเปิดใช้งาน Wave B (T3)
+            Catalog ยังไม่มีเอกสารใน D1 (0 รายการ) — ใช้คำสั่ง Scan missing catalog ในแท็บ Manual Index เพื่อเติม Catalog โดยไม่เรียกโมเดล
           </div>
         )}
         <dl className={s.kv}>
@@ -259,16 +401,24 @@ export default function IndexStatusPanel({
             className={`${s.badge} ${
               !status.provider.configured
                 ? s.muted
-                : status.provider.enabled
+                : ptest?.status === "passed"
                   ? s.ok
-                  : s.warn
+                  : ptest?.status === "failed"
+                    ? s.err
+                    : status.provider.enabled
+                      ? s.ok
+                      : s.warn
             }`}
           >
             {!status.provider.configured
               ? "ยังไม่ตั้งค่า"
-              : status.provider.enabled
-                ? "ตั้งค่าแล้ว"
-                : "ปิดใช้งาน"}
+              : ptest?.status === "passed"
+                ? `ทดสอบผ่าน (${ptest.latency_ms ?? 0} ms)`
+                : ptest?.status === "failed"
+                  ? `ทดสอบไม่ผ่าน (${ptest.error_code || "error"})`
+                  : status.provider.enabled
+                    ? "ตั้งค่าแล้ว"
+                    : "ปิดใช้งาน"}
           </span>
         </div>
         <dl className={s.kv}>
@@ -291,8 +441,8 @@ export default function IndexStatusPanel({
           <div className={s.kvRow}>
             <dt>Synthetic Test ล่าสุด</dt>
             <dd>
-              {status.provider_test?.tested_at
-                ? formatThaiDateTime(status.provider_test.tested_at)
+              {ptest?.tested_at
+                ? `${formatThaiDateTime(ptest.tested_at)} · ${ptest.status === "passed" ? `ผ่าน (${ptest.latency_ms ?? 0} ms)` : `ล้มเหลว (${ptest.error_code || "error"})`}`
                 : "ยังไม่ทราบ"}
             </dd>
           </div>

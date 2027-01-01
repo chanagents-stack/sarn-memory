@@ -24,22 +24,31 @@ interface RevisionItem {
   created_at: string;
 }
 
+type PendingPlan =
+  | { kind: "restore"; plan_id: string; version_id: string; version: number; if_match: string }
+  | { kind: "move"; plan_id: string; destination: string; if_match: string }
+  | { kind: "trash"; plan_id: string; reason: string; if_match: string };
+
 export default function WikiHistoryPanel() {
   const csrfRef = useRef("");
   const writeUntilRef = useRef(0);
 
   const [prefix, setPrefix] = useState("");
+  const [newFolder, setNewFolder] = useState("");
   const [docs, setDocs] = useState<DocItem[]>([]);
   const [docsLoading, setDocsLoading] = useState(true);
   const [docsError, setDocsError] = useState("");
 
   const [selectedDoc, setSelectedDoc] = useState<DocItem | null>(null);
+  const [moveDest, setMoveDest] = useState("");
+  const [trashReason, setTrashReason] = useState("");
   const [revisions, setRevisions] = useState<RevisionItem[]>([]);
   const [histLoading, setHistLoading] = useState(false);
   const [histError, setHistError] = useState("");
 
   const [previewVersion, setPreviewVersion] = useState<{ version_id: string; version: number; content: string } | null>(null);
-  const [restorePlan, setRestorePlan] = useState<{ plan_id: string; version_id: string; version: number; if_match: string } | null>(null);
+  const [diffView, setDiffView] = useState<{ from: number; to: number; lines: Array<{ op: string; text: string }> } | null>(null);
+  const [pendingPlan, setPendingPlan] = useState<PendingPlan | null>(null);
   const [busy, setBusy] = useState(false);
   const [needsMfa, setNeedsMfa] = useState(false);
   const [mfaCode, setMfaCode] = useState("");
@@ -55,6 +64,24 @@ export default function WikiHistoryPanel() {
   }
 
   useEffect(() => { void refreshMeta(); }, []);
+
+  async function postWiki(path: string, body: Record<string, unknown>) {
+    if (!csrfRef.current) await refreshMeta();
+    const res = await fetch(path, {
+      method: "POST",
+      cache: "no-store",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json", "X-Sarn-CSRF": csrfRef.current },
+      body: JSON.stringify(body),
+    });
+    const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+    if (!res.ok) {
+      const code = typeof data.error === "string" ? data.error : `http_${res.status}`;
+      if (code === "step_up_required") setNeedsMfa(true);
+      throw new Error(code);
+    }
+    return data;
+  }
 
   async function loadDocs(nextPrefix = prefix) {
     setDocsLoading(true);
@@ -75,11 +102,32 @@ export default function WikiHistoryPanel() {
 
   useEffect(() => { void loadDocs(""); }, []);
 
+  async function createFolder(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    if (!newFolder.trim() || busy) return;
+    if (Date.now() >= writeUntilRef.current) { setNeedsMfa(true); return; }
+    setBusy(true);
+    setActionError("");
+    setNotice("");
+    try {
+      const data = await postWiki("/api/admin/wiki/mkdir", { path: newFolder.trim() });
+      setNotice(`สร้างโฟลเดอร์ ${String(data.prefix || newFolder.trim())} เรียบร้อยแล้ว`);
+      setNewFolder("");
+    } catch (err) {
+      setActionError(`สร้างโฟลเดอร์ไม่สำเร็จ (${err instanceof Error ? err.message : "error"})`);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function selectDoc(doc: DocItem) {
     setSelectedDoc(doc);
+    setMoveDest(doc.path);
+    setTrashReason("");
     setRevisions([]);
     setPreviewVersion(null);
-    setRestorePlan(null);
+    setDiffView(null);
+    setPendingPlan(null);
     setHistError("");
     setNotice("");
     setActionError("");
@@ -118,86 +166,101 @@ export default function WikiHistoryPanel() {
     }
   }
 
-  async function previewRestore(rev: RevisionItem) {
-    if (!selectedDoc || !selectedDoc.etag || busy) return;
-    setBusy(true);
+  async function compareWithPrev(rev: RevisionItem, idx: number) {
+    if (!selectedDoc || idx + 1 >= revisions.length) return;
+    const prev = revisions[idx + 1];
     setActionError("");
-    setNotice("");
     try {
-      if (!csrfRef.current) await refreshMeta();
-      const res = await fetch("/api/admin/wiki/restore-version", {
-        method: "POST",
-        cache: "no-store",
-        credentials: "same-origin",
-        headers: { "Content-Type": "application/json", "X-Sarn-CSRF": csrfRef.current },
-        body: JSON.stringify({
-          path: selectedDoc.path,
-          version_id: rev.revision_id,
-          if_match: selectedDoc.etag,
-          dry_run: true,
-        }),
-      });
-      const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
-      if (!res.ok) throw new Error(typeof data.error === "string" ? data.error : `http_${res.status}`);
-      setRestorePlan({
-        plan_id: String(data.plan_id),
-        version_id: rev.revision_id,
-        version: rev.version,
-        if_match: selectedDoc.etag,
-      });
+      const res = await fetch(
+        `/api/admin/wiki/diff?path=${encodeURIComponent(selectedDoc.path)}&from_version=${encodeURIComponent(prev.revision_id)}&to_version=${encodeURIComponent(rev.revision_id)}`,
+        { cache: "no-store", credentials: "same-origin" },
+      );
+      if (!res.ok) throw new Error(`http_${res.status}`);
+      const data = (await res.json()) as { lines?: Array<{ op: string; text: string }> };
+      setDiffView({ from: prev.version, to: rev.version, lines: Array.isArray(data.lines) ? data.lines : [] });
     } catch (err) {
-      setActionError(`สร้างแผน Restore ไม่สำเร็จ (${err instanceof Error ? err.message : "error"})`);
-    } finally {
-      setBusy(false);
+      setActionError(`เปรียบเทียบเวอร์ชันไม่สำเร็จ (${err instanceof Error ? err.message : "error"})`);
     }
   }
 
-  async function confirmRestore() {
-    if (!selectedDoc || !restorePlan || busy) return;
-    if (Date.now() >= writeUntilRef.current) {
-      setNeedsMfa(true);
-      return;
-    }
-    setBusy(true);
-    setActionError("");
-    setNotice("");
+  async function previewRestore(rev: RevisionItem) {
+    if (!selectedDoc || !selectedDoc.etag || busy) return;
+    setBusy(true); setActionError(""); setNotice("");
     try {
-      if (!csrfRef.current) await refreshMeta();
-      const res = await fetch("/api/admin/wiki/restore-version", {
-        method: "POST",
-        cache: "no-store",
-        credentials: "same-origin",
-        headers: { "Content-Type": "application/json", "X-Sarn-CSRF": csrfRef.current },
-        body: JSON.stringify({
-          path: selectedDoc.path,
-          version_id: restorePlan.version_id,
-          if_match: restorePlan.if_match,
-          dry_run: false,
-          approved_plan_id: restorePlan.plan_id,
-        }),
+      const data = await postWiki("/api/admin/wiki/restore-version", {
+        path: selectedDoc.path, version_id: rev.revision_id, if_match: selectedDoc.etag, dry_run: true,
       });
-      const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
-      if (!res.ok) {
-        const code = typeof data.error === "string" ? data.error : `http_${res.status}`;
-        if (code === "step_up_required") setNeedsMfa(true);
-        throw new Error(code);
-      }
-      setNotice(`กู้คืน ${selectedDoc.path} ไปยังเวอร์ชัน v${restorePlan.version} เรียบร้อยแล้ว`);
-      setRestorePlan(null);
-      await loadDocs(prefix);
-      await selectDoc({ ...selectedDoc, etag: typeof data.etag === "string" ? data.etag : selectedDoc.etag });
+      setPendingPlan({ kind: "restore", plan_id: String(data.plan_id), version_id: rev.revision_id, version: rev.version, if_match: selectedDoc.etag });
     } catch (err) {
-      setActionError(`กู้คืนเวอร์ชันไม่สำเร็จ (${err instanceof Error ? err.message : "error"})`);
-    } finally {
-      setBusy(false);
-    }
+      setActionError(`สร้างแผน Restore ไม่สำเร็จ (${err instanceof Error ? err.message : "error"})`);
+    } finally { setBusy(false); }
+  }
+
+  async function previewMove() {
+    if (!selectedDoc || !selectedDoc.etag || !moveDest.trim() || busy) return;
+    setBusy(true); setActionError(""); setNotice("");
+    try {
+      const data = await postWiki("/api/admin/wiki/move-doc", {
+        path: selectedDoc.path, destination: moveDest.trim(), if_match: selectedDoc.etag, dry_run: true,
+      });
+      setPendingPlan({ kind: "move", plan_id: String(data.plan_id), destination: moveDest.trim(), if_match: selectedDoc.etag });
+    } catch (err) {
+      setActionError(`สร้างแผนย้าย/เปลี่ยนชื่อไม่สำเร็จ (${err instanceof Error ? err.message : "error"})`);
+    } finally { setBusy(false); }
+  }
+
+  async function previewTrash() {
+    if (!selectedDoc || !selectedDoc.etag || busy) return;
+    setBusy(true); setActionError(""); setNotice("");
+    try {
+      const data = await postWiki("/api/admin/wiki/trash-doc", {
+        path: selectedDoc.path, if_match: selectedDoc.etag, reason: trashReason.trim() || "admin_console", dry_run: true,
+      });
+      setPendingPlan({ kind: "trash", plan_id: String(data.plan_id), reason: trashReason.trim() || "admin_console", if_match: selectedDoc.etag });
+    } catch (err) {
+      setActionError(`สร้างแผนย้ายลงถังขยะไม่สำเร็จ (${err instanceof Error ? err.message : "error"})`);
+    } finally { setBusy(false); }
+  }
+
+  async function confirmPlan() {
+    if (!selectedDoc || !pendingPlan || busy) return;
+    if (Date.now() >= writeUntilRef.current) { setNeedsMfa(true); return; }
+    setBusy(true); setActionError(""); setNotice("");
+    try {
+      if (pendingPlan.kind === "restore") {
+        const data = await postWiki("/api/admin/wiki/restore-version", {
+          path: selectedDoc.path, version_id: pendingPlan.version_id, if_match: pendingPlan.if_match, dry_run: false, approved_plan_id: pendingPlan.plan_id,
+        });
+        setNotice(`กู้คืน ${selectedDoc.path} ไปยังเวอร์ชัน v${pendingPlan.version} เรียบร้อยแล้ว`);
+        setPendingPlan(null);
+        await loadDocs(prefix);
+        await selectDoc({ ...selectedDoc, etag: typeof data.etag === "string" ? data.etag : selectedDoc.etag });
+      } else if (pendingPlan.kind === "move") {
+        await postWiki("/api/admin/wiki/move-doc", {
+          path: selectedDoc.path, destination: pendingPlan.destination, if_match: pendingPlan.if_match, dry_run: false, approved_plan_id: pendingPlan.plan_id,
+        });
+        setNotice(`ย้าย/เปลี่ยนชื่อไฟล์ไปยัง ${pendingPlan.destination} เรียบร้อยแล้ว`);
+        setPendingPlan(null);
+        setSelectedDoc(null);
+        await loadDocs(prefix);
+      } else if (pendingPlan.kind === "trash") {
+        await postWiki("/api/admin/wiki/trash-doc", {
+          path: selectedDoc.path, if_match: pendingPlan.if_match, reason: pendingPlan.reason, dry_run: false, approved_plan_id: pendingPlan.plan_id,
+        });
+        setNotice(`ย้าย ${selectedDoc.path} ลงถังขยะ (Logical Trash) เรียบร้อยแล้ว`);
+        setPendingPlan(null);
+        setSelectedDoc(null);
+        await loadDocs(prefix);
+      }
+    } catch (err) {
+      setActionError(`ดำเนินการไม่สำเร็จ (${err instanceof Error ? err.message : "error"})`);
+    } finally { setBusy(false); }
   }
 
   async function submitMfa(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     if (busy) return;
-    setBusy(true);
-    setActionError("");
+    setBusy(true); setActionError("");
     try {
       const res = await fetch("/api/auth/2fa/verify", {
         method: "POST",
@@ -209,34 +272,28 @@ export default function WikiHistoryPanel() {
       await refreshMeta();
       setNeedsMfa(false);
       setMfaCode("");
-      setNotice("ยืนยัน 2FA สำเร็จ กรุณากดยืนยันกู้คืนอีกครั้ง");
+      setNotice("ยืนยัน 2FA สำเร็จ กรุณากดยืนยันคำสั่งอีกครั้ง");
       sessionChanged();
     } catch {
       setActionError("ยืนยัน 2FA ไม่สำเร็จ กรุณาใช้รหัส 6 หลักล่าสุด");
-    } finally {
-      setBusy(false);
-    }
+    } finally { setBusy(false); }
   }
 
   return (
     <div style={{ display: "grid", gap: 16 }}>
-      <div className={`${s.callout} ${s.calloutWarn}`}>
-        การย้าย/ลบโฟลเดอร์แบบกลุ่มยังไม่เปิดใช้งานบนคลังจริงจนกว่าจะยืนยันพฤติกรรม Obsidian raw R2 sync — หน้านี้รองรับการตรวจโครงสร้าง ประวัติเวอร์ชัน และกู้คืนเวอร์ชันแบบมี ETag guard
-      </div>
-
       <section className={s.card} aria-labelledby="wiki-struct-title">
         <div className={s.toolbar}>
           <div>
             <h2 id="wiki-struct-title" style={{ margin: 0, fontSize: 15, color: "var(--ink)" }}>
-              โครงสร้างไฟล์ Wiki (อ่านอย่างเดียว)
+              โครงสร้างไฟล์ Wiki และสร้างโฟลเดอร์
             </h2>
-            <p className={s.note}>เลือกไฟล์เพื่อดูประวัติการแก้ไขและเวอร์ชันที่บันทึกไว้</p>
+            <p className={s.note}>เลือกไฟล์เพื่อดูประวัติ เปรียบเทียบ Diff กู้คืนเวอร์ชัน ย้าย/เปลี่ยนชื่อ หรือย้ายลงถังขยะ</p>
           </div>
           <div className={s.controls}>
             <input
               type="text"
               className={s.input}
-              style={{ width: 180 }}
+              style={{ width: 170 }}
               aria-label="กรองโฟลเดอร์ Prefix"
               placeholder="กรอง prefix เช่น notes/"
               value={prefix}
@@ -248,7 +305,24 @@ export default function WikiHistoryPanel() {
           </div>
         </div>
 
+        <form className={s.controls} onSubmit={e => void createFolder(e)}>
+          <input
+            type="text"
+            className={s.input}
+            style={{ maxWidth: 260 }}
+            aria-label="สร้างโฟลเดอร์ใหม่"
+            placeholder="สร้างโฟลเดอร์ใหม่ เช่น projects/q1/"
+            value={newFolder}
+            onChange={e => setNewFolder(e.target.value)}
+          />
+          <button type="submit" className={s.btn} disabled={busy || !newFolder.trim()}>
+            สร้างโฟลเดอร์ (mkdir)
+          </button>
+        </form>
+
         {docsError && <div role="alert" className={s.alert}>{docsError}</div>}
+        {!selectedDoc && actionError && <div role="alert" className={s.alert}>{actionError}</div>}
+        {!selectedDoc && notice && <div role="status" className={s.callout}>{notice}</div>}
 
         <div className={s.tableWrap}>
           {docs.length === 0 ? (
@@ -271,7 +345,7 @@ export default function WikiHistoryPanel() {
                     <td>{formatThaiDateTime(doc.updated_at)}</td>
                     <td>
                       <button type="button" className={s.btn} onClick={() => void selectDoc(doc)}>
-                        ดูประวัติ
+                        จัดการ / ประวัติ
                       </button>
                     </td>
                   </tr>
@@ -285,13 +359,97 @@ export default function WikiHistoryPanel() {
       {selectedDoc && (
         <section className={s.card} aria-labelledby="wiki-history-title">
           <div className={s.cardHead}>
-            <h2 id="wiki-history-title">ประวัติเวอร์ชัน: <span className={s.mono}>{selectedDoc.path}</span></h2>
+            <h2 id="wiki-history-title">จัดการไฟล์: <span className={s.mono}>{selectedDoc.path}</span></h2>
             <span className={`${s.badge} ${s.muted}`}>ETag: {selectedDoc.etag || "ยังไม่ทราบ"}</span>
+          </div>
+
+          <div className={s.grid}>
+            <div className={s.previewBox}>
+              <strong>ย้าย / เปลี่ยนชื่อไฟล์ (พร้อมอัปเดต Wikilinks)</strong>
+              <input
+                type="text"
+                className={s.input}
+                aria-label="เส้นทางปลายทางใหม่"
+                value={moveDest}
+                onChange={e => setMoveDest(e.target.value)}
+                placeholder="เช่น notes/new-name.md"
+              />
+              <button
+                type="button"
+                className={s.btn}
+                disabled={busy || !selectedDoc.etag || !moveDest.trim() || moveDest.trim() === selectedDoc.path}
+                onClick={() => void previewMove()}
+              >
+                Preview ย้าย / เปลี่ยนชื่อ
+              </button>
+            </div>
+
+            <div className={s.previewBox}>
+              <strong>ย้ายลงถังขยะ (Logical Trash — กู้คืนได้)</strong>
+              <input
+                type="text"
+                className={s.input}
+                aria-label="เหตุผลในการย้ายลงถังขยะ"
+                value={trashReason}
+                onChange={e => setTrashReason(e.target.value)}
+                placeholder="เหตุผล (ไม่บังคับ)"
+              />
+              <button
+                type="button"
+                className={`${s.btn} ${s.btnDanger}`}
+                disabled={busy || !selectedDoc.etag}
+                onClick={() => void previewTrash()}
+              >
+                Preview ย้ายลงถังขยะ
+              </button>
+            </div>
           </div>
 
           {histError && <div role="alert" className={s.alert}>{histError}</div>}
           {actionError && <div role="alert" className={s.alert}>{actionError}</div>}
           {notice && <div role="status" className={s.callout}>{notice}</div>}
+
+          {pendingPlan && (
+            <div className={s.previewBox} role="region" aria-label="ยืนยันการดำเนินการ">
+              <strong>
+                {pendingPlan.kind === "restore"
+                  ? `ยืนยันกู้คืน ${selectedDoc.path} ไปยังเวอร์ชัน v${pendingPlan.version}`
+                  : pendingPlan.kind === "move"
+                    ? `ยืนยันย้าย ${selectedDoc.path} → ${pendingPlan.destination}`
+                    : `ยืนยันย้าย ${selectedDoc.path} ลงถังขยะ`}
+              </strong>
+              <p className={s.note}>แผน: <code className={s.mono}>{pendingPlan.plan_id}</code> · ETag: <code className={s.mono}>{pendingPlan.if_match}</code></p>
+              <div className={s.controls}>
+                <button type="button" className={`${s.btn} ${s.btnPrimary}`} disabled={busy} onClick={() => void confirmPlan()}>
+                  ยืนยันดำเนินการ (ต้องผ่าน 2FA)
+                </button>
+                <button type="button" className={s.btn} disabled={busy} onClick={() => setPendingPlan(null)}>
+                  ยกเลิก
+                </button>
+              </div>
+            </div>
+          )}
+
+          {needsMfa && (
+            <form className={s.previewBox} onSubmit={e => void submitMfa(e)}>
+              <strong>ยืนยัน 2FA ก่อนดำเนินการ</strong>
+              <div className={s.controls}>
+                <input
+                  type="text"
+                  className={s.input}
+                  style={{ maxWidth: 180 }}
+                  inputMode="numeric"
+                  pattern="[0-9]{6}"
+                  maxLength={6}
+                  required
+                  placeholder="รหัส 6 หลัก"
+                  value={mfaCode}
+                  onChange={e => setMfaCode(e.target.value)}
+                />
+                <button type="submit" className={`${s.btn} ${s.btnPrimary}`} disabled={busy}>ยืนยัน 2FA</button>
+              </div>
+            </form>
+          )}
 
           <div className={s.tableWrap}>
             {revisions.length === 0 ? (
@@ -308,7 +466,7 @@ export default function WikiHistoryPanel() {
                   </tr>
                 </thead>
                 <tbody>
-                  {revisions.map(rev => (
+                  {revisions.map((rev, idx) => (
                     <tr key={rev.revision_id}>
                       <td className={s.mono}>v{rev.version}</td>
                       <td>{rev.action}</td>
@@ -319,6 +477,11 @@ export default function WikiHistoryPanel() {
                           <button type="button" className={s.btn} onClick={() => void inspectVersion(rev)}>
                             ดูเนื้อหา
                           </button>
+                          {idx + 1 < revisions.length && (
+                            <button type="button" className={s.btn} onClick={() => void compareWithPrev(rev, idx)}>
+                              Diff
+                            </button>
+                          )}
                           <button
                             type="button"
                             className={s.btn}
@@ -336,40 +499,16 @@ export default function WikiHistoryPanel() {
             )}
           </div>
 
-          {restorePlan && (
-            <div className={s.previewBox} role="region" aria-label="ยืนยันการกู้คืนเวอร์ชัน">
-              <strong>ยืนยันการกู้คืน {selectedDoc.path} ไปยังเวอร์ชัน v{restorePlan.version}</strong>
-              <p className={s.note}>แผน: <code className={s.mono}>{restorePlan.plan_id}</code> · ตรวจสอบ ETag ปัจจุบัน: <code className={s.mono}>{restorePlan.if_match}</code></p>
-              <div className={s.controls}>
-                <button type="button" className={`${s.btn} ${s.btnPrimary}`} disabled={busy} onClick={() => void confirmRestore()}>
-                  ยืนยันกู้คืนเวอร์ชัน (ต้องผ่าน 2FA)
-                </button>
-                <button type="button" className={s.btn} disabled={busy} onClick={() => setRestorePlan(null)}>
-                  ยกเลิก
-                </button>
+          {diffView && (
+            <div className={s.detailBox}>
+              <div className={s.cardHead}>
+                <h3 style={{ margin: 0, fontSize: 14 }}>Diff: v{diffView.from} → v{diffView.to}</h3>
+                <button type="button" className={s.btn} onClick={() => setDiffView(null)}>ปิด</button>
               </div>
+              <pre style={{ margin: 0, whiteSpace: "pre-wrap", fontSize: 12, fontFamily: "var(--mono)", maxHeight: 280, overflow: "auto" }}>
+                {diffView.lines.map((l, i) => `${l.op === "add" ? "+" : l.op === "remove" ? "-" : " "} ${l.text}`).join("\n")}
+              </pre>
             </div>
-          )}
-
-          {needsMfa && (
-            <form className={s.previewBox} onSubmit={e => void submitMfa(e)}>
-              <strong>ยืนยัน 2FA ก่อนกู้คืนเวอร์ชัน</strong>
-              <div className={s.controls}>
-                <input
-                  type="text"
-                  className={s.input}
-                  style={{ maxWidth: 180 }}
-                  inputMode="numeric"
-                  pattern="[0-9]{6}"
-                  maxLength={6}
-                  required
-                  placeholder="รหัส 6 หลัก"
-                  value={mfaCode}
-                  onChange={e => setMfaCode(e.target.value)}
-                />
-                <button type="submit" className={`${s.btn} ${s.btnPrimary}`} disabled={busy}>ยืนยัน 2FA</button>
-              </div>
-            </form>
           )}
 
           {previewVersion && (

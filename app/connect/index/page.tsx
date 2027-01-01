@@ -125,7 +125,14 @@ function SearchIndexBody() {
           />
         )}
         {tab === "embedding" && <EmbeddingPanel embedded />}
-        {tab === "auto" && <IndexStatusPanel mode="auto" status={status} loading={loading} />}
+        {tab === "auto" && (
+          <IndexStatusPanel
+            mode="auto"
+            status={status}
+            loading={loading}
+            onRefreshStatus={() => setReloadTick(t => t + 1)}
+          />
+        )}
         {tab === "jobs" && <IndexJobsPanel />}
       </div>
     </section>

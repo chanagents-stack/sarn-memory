@@ -392,3 +392,21 @@ test("T3 cancel halts future batches without touching originals, and failed job 
   // Originals in R2 untouched
   assert.equal(bucket.store.size, 6);
 });
+
+test("T3 auto-policy: L6 Owner updates profile.auto_index & daily_token_budget, L5 Admin denied", async () => {
+  const { postAdmin, sessionFor, searchDb } = fixture();
+  const owner = await sessionFor(OWNER);
+  const admin = await sessionFor(ADMIN);
+  const now = Date.now();
+  searchDb.prepare(
+    `INSERT INTO embedding_profiles(profile_id,provider,base_url,credential_ref,model_id,expected_dimensions,enabled,auto_index,daily_token_budget,updated_by,updated_at)
+     VALUES('default','9router','https://router.example.test/v1','NINEROUTER_EMBEDDING_KEY','bge-m3',1024,1,0,500000,'owner',?)`,
+  ).run(now);
+
+  assert.equal((await postAdmin("/api/admin/index/auto-policy", admin, { auto_index: true })).status, 403);
+  const okRes = await postAdmin("/api/admin/index/auto-policy", owner, { auto_index: true, daily_token_budget: 750000 });
+  assert.equal(okRes.status, 200);
+  const body = await okRes.json();
+  assert.equal(body.auto_index, true);
+  assert.equal(body.daily_token_budget, 750000);
+});

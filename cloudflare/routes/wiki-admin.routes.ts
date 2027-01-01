@@ -12,8 +12,9 @@ import { isFeatureEnabled } from "../policy/access";
 import { isHumanAdmin } from "../policy/rbac";
 import { timingSafeEqual } from "../security/crypto-totp";
 import { listDocuments } from "../services/catalog";
-import { listHistory, readVersion, restoreVersion } from "../services/history";
-import { listTrash, restoreTrash } from "../services/trash";
+import { diffVersions, listHistory, readVersion, restoreVersion } from "../services/history";
+import { mkdirFolder, moveDocument, renameDocument } from "../services/structure";
+import { listTrash, restoreTrash, trashDocument } from "../services/trash";
 import { consoleCsrfToken } from "./index-admin.routes";
 
 function reply(body: unknown, status = 200, extra: Record<string, string> = {}): Response {
@@ -90,6 +91,17 @@ export async function handleWikiAdmin(
       return reply(res.data);
     }
 
+    if (url.pathname === "/api/admin/wiki/diff") {
+      if (!isFeatureEnabled(env.HISTORY_TOOLS)) return reply({ error: "feature_disabled" }, 503);
+      const path = url.searchParams.get("path") || "";
+      const fromVersion = url.searchParams.get("from_version") || "";
+      const toVersion = url.searchParams.get("to_version") || "";
+      if (!path || !fromVersion || !toVersion) return reply({ error: "invalid_diff_query" }, 400);
+      const res = await diffVersions(env, principal, { path, from_version: fromVersion, to_version: toVersion });
+      if (!res.ok) return reply({ error: res.error, message: res.message }, res.status);
+      return reply(res.data);
+    }
+
     if (url.pathname === "/api/admin/wiki/trash") {
       if (!isFeatureEnabled(env.TRASH_TOOLS)) return reply({ error: "feature_disabled" }, 503);
       const prefix = url.searchParams.get("prefix") || undefined;
@@ -155,6 +167,57 @@ export async function handleWikiAdmin(
     const res = await restoreTrash(env, principal, {
       trash_id: typeof body.trash_id === "string" ? body.trash_id : "",
       destination: typeof body.destination === "string" && body.destination.trim() ? body.destination.trim() : undefined,
+      dry_run: dryRun,
+      approved_plan_id: typeof body.approved_plan_id === "string" ? body.approved_plan_id : undefined,
+      channel: "web",
+    });
+    if (!res.ok) return reply({ error: res.error, message: res.message }, res.status);
+    return reply(res.data);
+  }
+
+  if (url.pathname === "/api/admin/wiki/trash-doc") {
+    if (!isFeatureEnabled(env.TRASH_TOOLS)) return reply({ error: "feature_disabled" }, 503);
+    const res = await trashDocument(env, principal, {
+      path: typeof body.path === "string" ? body.path : "",
+      if_match: typeof body.if_match === "string" ? body.if_match : "",
+      reason: typeof body.reason === "string" ? body.reason.slice(0, 200) : undefined,
+      dry_run: dryRun,
+      approved_plan_id: typeof body.approved_plan_id === "string" ? body.approved_plan_id : undefined,
+      channel: "web",
+    });
+    if (!res.ok) return reply({ error: res.error, message: res.message }, res.status);
+    return reply(res.data);
+  }
+
+  if (url.pathname === "/api/admin/wiki/mkdir") {
+    if (!isFeatureEnabled(env.STRUCTURE_TOOLS)) return reply({ error: "feature_disabled" }, 503);
+    if (now >= writeUntil) return reply({ error: "step_up_required" }, 401);
+    const res = await mkdirFolder(env, principal, {
+      path: typeof body.path === "string" ? body.path : (typeof body.prefix === "string" ? body.prefix : ""),
+    });
+    if (!res.ok) return reply({ error: res.error, message: res.message }, res.status);
+    return reply(res.data);
+  }
+
+  if (url.pathname === "/api/admin/wiki/rename-doc") {
+    if (!isFeatureEnabled(env.STRUCTURE_TOOLS)) return reply({ error: "feature_disabled" }, 503);
+    const res = await renameDocument(env, principal, {
+      path: typeof body.path === "string" ? body.path : "",
+      new_name: typeof body.new_name === "string" ? body.new_name : "",
+      if_match: typeof body.if_match === "string" ? body.if_match : "",
+      dry_run: dryRun,
+      approved_plan_id: typeof body.approved_plan_id === "string" ? body.approved_plan_id : undefined,
+    });
+    if (!res.ok) return reply({ error: res.error, message: res.message }, res.status);
+    return reply(res.data);
+  }
+
+  if (url.pathname === "/api/admin/wiki/move-doc") {
+    if (!isFeatureEnabled(env.STRUCTURE_TOOLS)) return reply({ error: "feature_disabled" }, 503);
+    const res = await moveDocument(env, principal, {
+      path: typeof body.path === "string" ? body.path : (typeof body.from === "string" ? body.from : ""),
+      destination: typeof body.destination === "string" ? body.destination : (typeof body.to === "string" ? body.to : ""),
+      if_match: typeof body.if_match === "string" ? body.if_match : "",
       dry_run: dryRun,
       approved_plan_id: typeof body.approved_plan_id === "string" ? body.approved_plan_id : undefined,
       channel: "web",
