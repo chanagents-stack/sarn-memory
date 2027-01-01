@@ -606,6 +606,7 @@ async function callMcpTool(
   ctx: RateContext,
   name: string,
   args: Record<string, unknown>,
+  precheckedActorOp?: "read" | "write" | null,
 ): Promise<unknown> {
   // Listing is not authorization: recheck every invocation (including batches).
   const auth = await authenticateRequest(request, env);
@@ -840,7 +841,7 @@ async function callMcpTool(
   const apiRequest = new Request(apiUrl, { method, headers, body });
   let response: Response;
   try {
-    response = await handleApi(apiRequest, env, apiUrl, ctx);
+    response = await handleApi(apiRequest, env, apiUrl, ctx, precheckedActorOp);
   } catch {
     return {
       content: [{ type: "text", text: JSON.stringify({ error: "internal_error", message: "Tool execution failed" }) }],
@@ -859,6 +860,9 @@ async function callMcpTool(
     ...(response.ok ? {} : { isError: true }),
   };
 }
+
+const MCP_ANON_MAX_BODY_BYTES = 64 * 1024;
+const MCP_AUTH_MAX_BODY_BYTES = 2 * 1024 * 1024;
 
 async function handleMcp(
   request: Request,
@@ -884,9 +888,48 @@ async function handleMcp(
     return mcpJson(request, env, { error: "unsupported_media_type" }, 415);
   }
 
+  // Authenticate and enforce rate limits BEFORE reading bodies larger than 64 KiB.
+  // Anonymous requests (initialize/ping) remain strictly capped at 64 KiB; only
+  // verified agent credentials that pass rate limiting may send up to 2 MiB.
+  let maxBodyBytes = MCP_ANON_MAX_BODY_BYTES;
+  let preAuth: (Awaited<ReturnType<typeof authenticateRequest>> & { ok: true }) | null = null;
+  let precheckedActorOp: "read" | "write" | null = null;
+  if (request.headers.has("Authorization")) {
+    const auth = await authenticateRequest(request, env);
+    if (!auth.ok) {
+      return mcpJson(
+        request,
+        env,
+        rpcError(null, -32001, "Authentication required", { error: auth.error, message: auth.message }),
+        auth.status,
+        auth.status === 429 ? { "retry-after": "60" } : undefined,
+      );
+    }
+    if (auth.role !== "agent" || !auth.scope) {
+      return mcpJson(request, env, rpcError(null, -32001, "Agent key required"), 401);
+    }
+    const rawContentLength = request.headers.get("Content-Length");
+    const parsedLength = rawContentLength !== null ? Number(rawContentLength) : Number.NaN;
+    const isLargeCandidate =
+      rawContentLength === null || !Number.isFinite(parsedLength) || parsedLength > MCP_ANON_MAX_BODY_BYTES;
+    const preOp: "read" | "write" = isLargeCandidate ? "write" : "read";
+    if (env.ACTOR_MODE) {
+      const actorHash = (await sha256Base64Url("agent:" + auth.actor)).slice(0, 20);
+      if (await actorLimited(env, actorHash, preOp)) {
+        return mcpJson(request, env, rpcError(null, -32000, "Rate limited"), 429, { "retry-after": "60" });
+      }
+      precheckedActorOp = preOp;
+    }
+    if (isLargeCandidate && await overloaded(env, "agent:write")) {
+      return mcpJson(request, env, rpcError(null, -32000, "Rate limited"), 429, { "retry-after": "10" });
+    }
+    preAuth = auth;
+    maxBodyBytes = MCP_AUTH_MAX_BODY_BYTES;
+  }
+
   let payload: unknown;
   try {
-    payload = await readBoundedJson(request, 64 * 1024);
+    payload = await readBoundedJson(request, maxBodyBytes);
   } catch (error) {
     if (error instanceof BodyTooLarge) {
       return mcpJson(request, env, rpcError(null, -32600, "Request too large"), 413);
@@ -899,13 +942,17 @@ async function handleMcp(
   const listing = messages.find((message) => isRecord(message) && message.method === "tools/list");
   let listedPrincipal: ReturnType<typeof resolvePrincipal> | undefined;
   if (isRecord(listing)) {
-    const auth = await authenticateRequest(request, env);
-    if (!auth.ok) return mcpJson(request, env, rpcError(typeof listing.id === "string" || typeof listing.id === "number" ? listing.id : null, -32001, "Authentication required", { error: auth.error, message: auth.message }), auth.status);
-    if (auth.role !== "agent" || !auth.scope) return mcpJson(request, env, rpcError(null,-32001,"Agent key required"),401);
-    if (env.ACTOR_MODE && await actorLimited(env,(await sha256Base64Url("agent:" + auth.actor)).slice(0,20),"read")) {
-      return mcpJson(request,env,rpcError(null,-32000,"Rate limited"),429,{"retry-after":"60"});
+    if (!preAuth) {
+      const auth = await authenticateRequest(request, env);
+      if (!auth.ok) return mcpJson(request, env, rpcError(typeof listing.id === "string" || typeof listing.id === "number" ? listing.id : null, -32001, "Authentication required", { error: auth.error, message: auth.message }), auth.status);
+      if (auth.role !== "agent" || !auth.scope) return mcpJson(request, env, rpcError(null,-32001,"Agent key required"),401);
+      if (env.ACTOR_MODE && await actorLimited(env,(await sha256Base64Url("agent:" + auth.actor)).slice(0,20),"read")) {
+        return mcpJson(request,env,rpcError(null,-32000,"Rate limited"),429,{"retry-after":"60"});
+      }
+      listedPrincipal = resolvePrincipal(env, auth, parseOAuthGrantCaps(request));
+    } else {
+      listedPrincipal = resolvePrincipal(env, preAuth, parseOAuthGrantCaps(request));
     }
-    listedPrincipal = resolvePrincipal(env, auth, parseOAuthGrantCaps(request));
   }
   const server = new McpServer({ name: "sarn-memory", version: "1.1.0" });
   for (const tool of MCP_TOOLS) {
@@ -944,9 +991,9 @@ async function handleMcp(
       const described = spec.description ? field.describe(spec.description) : field;
       shape[name] = schema.required?.includes(name) ? described : described.optional();
     }
-    server.registerTool(tool.name, { description: tool.description, inputSchema: z.strictObject(shape) }, async (args) => await callMcpTool(request, env, ctx, tool.name, args) as { content: { type: "text"; text: string }[]; isError?: boolean });
+    server.registerTool(tool.name, { description: tool.description, inputSchema: z.strictObject(shape) }, async (args) => await callMcpTool(request, env, ctx, tool.name, args, precheckedActorOp) as { content: { type: "text"; text: string }[]; isError?: boolean });
   }
-  const handler = createMcpHandler(() => server, { legacy: "stateless", maxRequestBodySize: 64 * 1024 });
+  const handler = createMcpHandler(() => server, { legacy: "stateless", maxRequestBodySize: maxBodyBytes });
   const headers = new Headers(request.headers);
   headers.delete("content-length");
   const sdkRequest = new Request(request.url, { method: "POST", headers, body: JSON.stringify(payload) });
@@ -1004,11 +1051,17 @@ function taskBlock(input: {
     .join("\n");
 }
 
-async function handleApi(request: Request, env: Env, url: URL, ctx: RateContext): Promise<Response> {
+async function handleApi(
+  request: Request,
+  env: Env,
+  url: URL,
+  ctx: RateContext,
+  precheckedActorOp?: "read" | "write" | null,
+): Promise<Response> {
   const audit: {actorId?:string} = {};
   let status = 500;
   try {
-    const result = await dispatchApi(request, env, url, ctx, audit);
+    const result = await dispatchApi(request, env, url, ctx, audit, precheckedActorOp);
     status = result.status;
     return result;
   } finally {
@@ -1021,7 +1074,14 @@ async function handleApi(request: Request, env: Env, url: URL, ctx: RateContext)
   }
 }
 
-async function dispatchApi(request: Request, env: Env, url: URL, ctx: RateContext, audit: {actorId?:string}): Promise<Response> {
+async function dispatchApi(
+  request: Request,
+  env: Env,
+  url: URL,
+  ctx: RateContext,
+  audit: {actorId?:string},
+  precheckedActorOp?: "read" | "write" | null,
+): Promise<Response> {
   const prefix = normalizePrefix(env);
 
   if (request.method === "OPTIONS") {
@@ -1109,7 +1169,7 @@ async function dispatchApi(request: Request, env: Env, url: URL, ctx: RateContex
     if (!permitted) return apiJson(request, env, { error: "scope_forbidden" }, 403);
   }
   const operation = (request.method === "GET" || isWikiSearchPost) ? "read" : "write";
-  if (audit.actorId && await actorLimited(env, audit.actorId, operation)) {
+  if (audit.actorId && precheckedActorOp !== operation && await actorLimited(env, audit.actorId, operation)) {
     return apiJson(request, env, {error:"rate_limited"}, 429, {"retry-after":"60"});
   }
   if (await overloaded(env, `${auth.role}:${operation}`)) {

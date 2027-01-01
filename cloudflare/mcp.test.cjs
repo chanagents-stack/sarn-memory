@@ -202,3 +202,131 @@ test("MCP refuses browser credentials and denies tools without bearer", async ()
   assert.equal(mixed.status,401);
   assert.deepEqual(calls,[]);
 });
+
+test("MCP body limit: 64 KiB anonymous, 2 MiB authenticated Thai UTF-8, pre-body auth & rate-limit enforcement", async () => {
+  const { env, calls, send } = fixture();
+  let savedContent = null;
+  const origPut = env.WIKI_BUCKET.put;
+  env.WIKI_BUCKET.put = async (key, value, options) => {
+    if (key === "wiki/new.md") savedContent = value;
+    return origPut(key, value, options);
+  };
+
+  // 1. Anonymous request > 64 KiB -> 413 Request too large
+  const anonOver64k = await send(
+    { jsonrpc: "2.0", id: 1, method: "ping", params: { pad: "x".repeat(65 * 1024) } },
+    { Accept: agent.Accept, "Content-Type": "application/json" },
+  );
+  assert.equal(anonOver64k.status, 413);
+
+  // 2. Fake Bearer key with > 64 KiB stream -> 401 BEFORE reading body stream!
+  let fakeBodyRead = false;
+  const fakeReq = new Request(origin + endpoint, {
+    method: "POST",
+    duplex: "half",
+    headers: { ...agent, Authorization: "Bearer " + "z".repeat(40) },
+    body: new ReadableStream(
+      {
+        pull(controller) {
+          fakeBodyRead = true;
+          controller.enqueue(new TextEncoder().encode(JSON.stringify({ jsonrpc: "2.0", id: 2, method: "ping", params: { pad: "x".repeat(100 * 1024) } })));
+          controller.close();
+        },
+      },
+      { highWaterMark: 0 },
+    ),
+  });
+  const fakeRes = await worker.fetch(fakeReq, env, { waitUntil() {} });
+  assert.equal(fakeRes.status, 401);
+  assert.equal(fakeReq.bodyUsed, false, "Fake key request body must not be consumed");
+  assert.equal(fakeBodyRead, false, "Fake key must be rejected before reading large body");
+
+  // 3. Expired managed sarn_v1_ key with > 64 KiB stream -> 401 BEFORE reading body stream!
+  const expiredToken = "sarn_v1_" + "E".repeat(16) + "." + "e".repeat(43);
+  env.KEY_DB = {
+    prepare() {
+      return {
+        bind() { return this; },
+        async first() {
+          return {
+            agent: "expired-bot",
+            scope: "edit",
+            last_used: Date.now() - 120000,
+            expires_at: Date.now() - 60000,
+            revoked_at: null,
+          };
+        },
+      };
+    },
+  };
+  let expiredBodyRead = false;
+  const expiredReq = new Request(origin + endpoint, {
+    method: "POST",
+    duplex: "half",
+    headers: { ...agent, Authorization: "Bearer " + expiredToken },
+    body: new ReadableStream(
+      {
+        pull(controller) {
+          expiredBodyRead = true;
+          controller.enqueue(new TextEncoder().encode("{}"));
+          controller.close();
+        },
+      },
+      { highWaterMark: 0 },
+    ),
+  });
+  const expiredRes = await worker.fetch(expiredReq, env, { waitUntil() {} });
+  assert.equal(expiredRes.status, 401);
+  assert.equal(expiredReq.bodyUsed, false, "Expired key request body must not be consumed");
+  assert.equal(expiredBodyRead, false, "Expired key must be rejected before reading large body");
+
+  // 4. Rate-limited authenticated agent with > 64 KiB stream -> 429 BEFORE reading body stream!
+  env.ACTOR_MODE = "enforce";
+  env.ACTOR_WRITE = { limit: async () => ({ success: false }) };
+  env.ACTOR_READ = { limit: async () => ({ success: true }) };
+  let limitedBodyRead = false;
+  const limitedReq = new Request(origin + endpoint, {
+    method: "POST",
+    duplex: "half",
+    headers: { ...agent, "Content-Length": String(100 * 1024) },
+    body: new ReadableStream(
+      {
+        pull(controller) {
+          limitedBodyRead = true;
+          controller.enqueue(new TextEncoder().encode("{}"));
+          controller.close();
+        },
+      },
+      { highWaterMark: 0 },
+    ),
+  });
+  const limitedRes = await worker.fetch(limitedReq, env, { waitUntil() {} });
+  assert.equal(limitedRes.status, 429);
+  assert.equal(limitedReq.bodyUsed, false, "Rate-limited request body must not be consumed");
+  assert.equal(limitedBodyRead, false, "Rate-limited actor must be rejected before reading large body");
+  env.ACTOR_MODE = "off";
+
+  // 5. Authenticated REST MCP with large UTF-8 Thai Markdown (> 64 KiB, < 2 MiB) -> 200 OK
+  const thaiParagraph = "บันทึกความจำภาษาไทยขนาดใหญ่สำหรับทดสอบการเขียนผ่าน MCP โดยไม่ตัดคำและคงรหัส UTF-8 ครบถ้วน\n";
+  const thaiDoc = "# บันทึกภาษาไทยขนาดใหญ่\n\n" + thaiParagraph.repeat(500);
+  const thaiBytes = new TextEncoder().encode(thaiDoc).byteLength;
+  assert.ok(thaiBytes > 100 * 1024 && thaiBytes < 2 * 1024 * 1024, `expected 100 KiB..2 MiB, got ${thaiBytes}`);
+
+  const thaiWrite = await rpc(send, "tools/call", {
+    name: "wiki_write",
+    arguments: { path: "new.md", content: thaiDoc, if_none_match: "*" },
+  });
+  assert.equal(thaiWrite.response.status, 200);
+  assert.equal(thaiWrite.body.result.isError, undefined);
+  assert.equal(savedContent, thaiDoc);
+
+  // 6. Authenticated REST MCP > 2 MiB -> 413 Request too large
+  const over2MiB = await send({
+    jsonrpc: "2.0",
+    id: 99,
+    method: "tools/call",
+    params: { name: "wiki_write", arguments: { path: "new.md", content: "ก".repeat(750_000), if_none_match: "*" } },
+  });
+  assert.equal(over2MiB.status, 413);
+  assert.ok(calls.some(([kind, key]) => kind === "put" && key === "wiki/new.md"));
+});

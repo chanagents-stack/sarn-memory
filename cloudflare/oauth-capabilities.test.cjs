@@ -92,6 +92,21 @@ test("isolated OAuth staging: all 26 tools, L1–L4, key-driven add-ons, direct 
   await call(t4,"agent_send",{to_agent:"stage_l1",subject:"blocked",task:"blocked"},false);
   assert.equal(await bucket.get("wiki/notes/forbidden.md"),null);
   await call(t1,"wiki_index");await call(t1,"wiki_read",{path:"AGENTS.md"});
+  // OAuth MCP allows authenticated large Thai UTF-8 writes (> 64 KiB, <= 2 MiB) and rejects > 2 MiB with 413.
+  const largeThai = "# เอกสารภาษาไทยขนาดใหญ่ผ่าน OAuth\n\n" + "การทดสอบเขียนเอกสารภาษาไทยขนาดเกินหกสิบสี่กิโลไบต์ผ่าน OAuth MCP\n".repeat(600);
+  assert.ok(new TextEncoder().encode(largeThai).byteLength > 100 * 1024);
+  const largeWrite = await call(t2, "wiki_write", { path: "notes/oauth-large-thai.md", content: largeThai, if_none_match: "*" });
+  assert.equal(largeWrite.ok, true);
+  const largeRead = await call(t1, "wiki_read", { path: "notes/oauth-large-thai.md" });
+  assert.equal(largeRead.content, largeThai);
+  await check(
+    await jsonPost(
+      "/oauth/mcp",
+      { jsonrpc: "2.0", id: 99, method: "tools/call", params: { name: "wiki_write", arguments: { path: "notes/too-big.md", content: "ก".repeat(750_000), if_none_match: "*" } } },
+      { Accept: "application/json, text/event-stream", Authorization: "Bearer " + t2 },
+    ),
+    413,
+  );
   let v1=await call(t2,"wiki_write",{path:"notes/stage.md",content:"# Synthetic staging\n\nVersion one.",if_none_match:"*"});
   let v2=await call(t3,"wiki_write",{path:"notes/stage.md",content:"# Synthetic staging\n\nVersion two.",if_match:v1.etag});
   await call(t1,"wiki_list",{prefix:"notes/"});await call(t1,"wiki_search",{query:"Synthetic",mode:"keyword"});
